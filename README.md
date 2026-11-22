@@ -1,4 +1,4 @@
-# EcoFleet-Core — MUSKİ Kurumsal Filo ERP
+# EcoFleet-Core — Kurumsal Filo ERP
 
 ![License](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
