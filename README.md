@@ -153,6 +153,8 @@ npm run dev -- --host 127.0.0.1 --port 5173
 .\start_all.bat
 ```
 
+`start_all.bat` yerel geliştirme için `.venv` ve npm bağımlılıklarını otomatik kurar, ardından API ve Vite sunucularını başlatır. Docker Compose çalışıyorsa 5173 çakışmasını önlemek için önce `docker compose down` komutunu kullanın.
+
 ## İlk Kullanıcı ve Rol Akışı
 
 Bu dağıtım sabit demo hesabı veya sabit şifre oluşturmaz.
