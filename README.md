@@ -1,0 +1,268 @@
+# EcoFleet-Core — MUSKİ Kurumsal Filo ERP
+
+![License](https://img.shields.io/badge/License-MIT-yellow.svg)
+![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?logo=fastapi&logoColor=white)
+![Vue.js](https://img.shields.io/badge/Vue.js-3.x-4FC08D?logo=vuedotjs&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-Relational%20Database-003B57?logo=sqlite&logoColor=white)
+
+**EcoFleet-Core**, MUSKİ ölçeğindeki araç envanterini, operasyonel modülleri, saha kayıtlarını, yasal süre takibini ve finansal analizleri tek bir web ERP sisteminde toplar.
+
+> Bu sürüm geliştirme ve demo verisi otomatik eklemez. Veritabanı temiz kurulur ve ilk kullanıcı kayıt akışıyla oluşturulur.
+
+## Özellikler
+
+- 52 alanlı araç envanteri
+- Araç fotoğrafı ve teknik bilgi vitrini
+- 360° araç operasyon sorgusu
+- Günlük ilk/son KM takibi
+- Arıza, bakım, lastik/akü, yakıt, kaza ve muayene modülleri
+- Kasko, sigorta, MTV ve vize uyarıları
+- Excel `.xlsx` içe/dışa aktarımı
+- Petrol Ofisi yakıt Excel ayrıştırma ve çift kayıt koruması
+- Admin, yetkili ve personel rollerine göre RBAC yetki kontrolü
+- İsim doğrulamalı kullanıcı onayı ve yetki atama akışı
+- Plaka doğrulamalı güvenli araç silme
+- Bildirim okundu/okunmadı sistemi
+- SQLite otomatik başlangıç ve periyodik yedekleme
+- Docker Compose ile API + Vue/nginx dağıtımı
+
+## Teknoloji Yığını
+
+| Katman | Teknoloji |
+|---|---|
+| Backend | Python 3.14, FastAPI, Uvicorn |
+| Veri modeli | SQLAlchemy, SQLite |
+| Kimlik doğrulama | HMAC imzalı bearer token |
+| Frontend | Vue 3, Vite, Composition API |
+| Grafikler | ApexCharts |
+| Excel | SheetJS / XLSX |
+| Loglama | Loguru |
+| Dağıtım | Docker, Docker Compose, nginx |
+
+## Mimari
+
+```text
+Tarayıcı
+  ↓
+Vue 3 SPA / nginx :5173
+  ↓  /api/* reverse proxy
+FastAPI :8000
+  ↓
+SQLAlchemy
+  ↓
+SQLite Docker volume: /data/ecofleet.db
+  ↓
+Otomatik yedekler: /data/backups
+```
+
+```text
+EcoFleet-Core/
+├── main.py                 # FastAPI uygulaması, API uçları ve oturum kontrolü
+├── EcoFleet.API/
+│   ├── database.py         # SQLAlchemy ve SQLite yedek motoru
+│   └── models.py           # Kullanıcı, araç, KM, modül ve bildirim modelleri
+├── EcoFleet.UI/
+│   ├── src/App.vue         # Ana uygulama orkestratörü
+│   ├── src/components/     # Modüler kullanıcı arayüzü bileşenleri
+│   └── src/utils/          # Ortak tanımlar ve Excel yardımcıları
+├── Dockerfile              # FastAPI imajı
+├── docker-compose.yml      # API, UI ve kalıcı volume
+├── EcoFleet.UI/Dockerfile  # Vue build + nginx imajı
+├── EcoFleet.UI/nginx.conf  # SPA yönlendirme ve API proxy
+├── requirements.txt        # Python bağımlılıkları
+├── start_all.bat           # Yerel Windows hızlı başlatma
+└── README.md
+```
+
+## Docker ile Çalıştırma
+
+Docker Desktop’ın Linux container engine’inin aktif olması gerekir.
+
+```powershell
+cd C:\Users\Administrator\Desktop\Projeler\EcoFleet-Core
+docker compose build
+docker compose up -d
+docker compose ps
+```
+
+Adresler:
+
+- Frontend: http://127.0.0.1:5173
+- API: http://127.0.0.1:5173/api
+- Swagger dokümantasyonu: http://127.0.0.1:5173/docs
+
+> Bu Docker yapılandırmasındaki Swagger yolu UI proxy üzerinden `/docs` olarak da yayınlanabilir; nginx yalnızca `/api/` proxy kuralını tanımlar.
+
+### Docker loglarını görüntüleme
+
+```powershell
+docker compose logs -f api
+docker compose logs -f ui
+```
+
+### Docker’ı durdurma
+
+```powershell
+docker compose down
+```
+
+Veritabanı ve yedekler Docker named volume içinde kalıcıdır:
+
+```text
+ecofleet-core_ecofleet-data
+```
+
+## Yerel Geliştirme
+
+### Gereksinimler
+
+- Windows 10/11
+- Python 3.14 veya uyumlu sürüm
+- Node.js 18 veya üzeri
+- npm
+
+### Backend
+
+```powershell
+cd C:\Users\Administrator\Desktop\Projeler\EcoFleet-Core
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Yerel API:
+
+- http://127.0.0.1:8000
+- http://127.0.0.1:8000/docs
+
+### Frontend
+
+```powershell
+cd EcoFleet.UI
+npm install
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+### Tek komut Windows başlatma
+
+```powershell
+.\start_all.bat
+```
+
+## İlk Kullanıcı ve Rol Akışı
+
+Bu dağıtım sabit demo hesabı veya sabit şifre oluşturmaz.
+
+1. Yeni kullanıcı “Kayıt Başvurusu” ekranından hesap açar.
+2. Hesap `Pending` durumunda oluşturulur.
+3. Admin veya yetkili kullanıcı talebi görüntüler.
+4. Yetki atama işleminde hedef kişinin tam adı doğrulanır.
+5. Kullanıcı onaylandığında giriş yapabilir.
+6. Admin rolü yalnız mevcut admin tarafından verilebilir.
+
+Kullanıcı görüntüleme ve iletişim bilgileri admin/yetkili rollerine göre kısıtlanır.
+
+## Veritabanı ve Yedekleme
+
+Varsayılan yerel SQLite dosyası:
+
+```text
+ecofleet.db
+```
+
+Docker içindeki veri yolu:
+
+```text
+/data/ecofleet.db
+/data/backups/
+```
+
+Yedekleme davranışı:
+
+- API başlangıcında otomatik bir yedek alınır.
+- Varsayılan periyot 6 saattir.
+- Varsayılan saklama süresi 30 gündür.
+- Admin rolü `POST /api/admin/backup-database` ile manuel yedek alabilir.
+
+İlgili ortam değişkenleri:
+
+| Değişken | Açıklama |
+|---|---|
+| `ECOFLEET_DATABASE_PATH` | SQLite dosya yolu |
+| `ECOFLEET_BACKUP_DIR` | Yedek klasörü |
+| `ECOFLEET_BACKUP_INTERVAL_SECONDS` | Otomatik yedek aralığı |
+| `ECOFLEET_SECRET_KEY` | HMAC oturum imzalama anahtarı |
+| `ECOFLEET_CORS_ORIGINS` | Virgülle ayrılmış izinli frontend adresleri |
+
+## API Oturumu
+
+Girişten alınan bearer token tüm korumalı API uçlarında kullanılmalıdır:
+
+```http
+Authorization: Bearer <token>
+```
+
+Üretimde `ECOFLEET_SECRET_KEY` güçlü ve gizli bir değerle tanımlanmalıdır. Anahtar değişirse mevcut oturumlar geçersiz olur.
+
+## Rol Matrisi
+
+| Yetki | Personel | Yetkili | Admin |
+|---|---|---|---|
+| Araç görüntüleme | ✅ | ✅ | ✅ |
+| Zimmetli araç saha alanlarını düzenleme | ✅ | ✅ | ✅ |
+| Araç ekleme/düzenleme | ❌ | ✅ | ✅ |
+| Araç silme | ❌ | ✅ | ✅ |
+| Kullanıcı onaylama | ❌ | ✅ | ✅ |
+| Admin yetkisi verme | ❌ | ❌ | ✅ |
+| Denetim logları | ❌ | ❌ | ✅ |
+
+## Güvenlik Kontrolleri
+
+- Kullanıcı bilgileri ve kullanıcı listesi yetki kontrollüdür.
+- Araç silme işlemi plaka doğrulaması gerektirir.
+- Kullanıcı yetki değişikliği tam ad doğrulaması gerektirir.
+- CORS origin listesi varsayılan olarak yerel frontend adresleriyle sınırlıdır.
+- HMAC anahtarı ortam değişkeninden alınır.
+- Veritabanı ve yedek dosyaları GitHub’a aktarılmamalıdır.
+- `.gitignore` veritabanı, log, yedek, sanal ortam ve `.env` dosyalarını hariç tutar.
+
+## Derleme ve Kontroller
+
+Frontend derlemesi:
+
+```powershell
+cd EcoFleet.UI
+npm run build
+```
+
+Backend sözdizimi:
+
+```powershell
+python -m compileall -q main.py EcoFleet.API
+```
+
+Docker Compose yapılandırması:
+
+```powershell
+docker compose config
+docker compose ps
+```
+
+## GitHub Dışında Tutulması Gerekenler
+
+- `ecofleet.db`
+- `*.db-shm`, `*.db-wal`
+- `backups/`
+- `logs/`
+- `.venv/`, `venv/`
+- `EcoFleet.UI/node_modules/`
+- `EcoFleet.UI/dist/`
+- `.env` ve gizli anahtarlar
+
+## Lisans
+
+Bu proje MIT Lisansı ile yayımlanabilir; ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.

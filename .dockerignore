@@ -1,0 +1,14 @@
+.git
+.gitignore
+.venv
+venv
+node_modules
+EcoFleet.UI/node_modules
+EcoFleet.UI/dist
+__pycache__
+*.pyc
+*.pyo
+*.db-shm
+*.db-wal
+logs
+backups

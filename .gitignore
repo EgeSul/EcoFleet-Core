@@ -1,0 +1,29 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Node / frontend
+EcoFleet.UI/node_modules/
+EcoFleet.UI/dist/
+
+# Local data and runtime files
+*.db
+*.db-shm
+*.db-wal
+logs/
+backups/
+
+# Secrets and local environment
+.env
+.env.*
+*.pem
+*.key
+!.env.example
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
