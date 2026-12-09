@@ -8,8 +8,11 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 from contextlib import asynccontextmanager
 import asyncio
+import smtplib
+from email.message import EmailMessage
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from loguru import logger
@@ -29,7 +32,7 @@ logger.add("logs/muski_erp_{time:YYYY-MM-DD}.log", rotation="00:00", retention="
 
 VEHICLE_KEYS = [
     "plate", "code", "ownership", "unit", "subunit", "responsible", "assignment",
-    "status", "purpose", "type", "brand", "model", "year", "fuel", "km", "chassis",
+    "status", "purpose", "vehicle_category", "type", "brand", "model", "year", "fuel", "km", "chassis",
     "engine", "color", "engineSize", "power", "transmission", "tire", "garage", "gps",
     "registration", "vizeDate", "exhaustVize", "inspection", "insurance", "casco",
     "mtv1", "mtv2", "mtvAmount", "license", "purchaseDate", "purchasePrice", "invoice",
@@ -170,7 +173,7 @@ async def lifespan(app: FastAPI):
 # --- UYGULAMA VE YETKİ KONTROLÜ ---
 app = FastAPI(title="MUSKİ Kurumsal Filo, Arıza & Finans ERP API", version="7.0.0", lifespan=lifespan)
 
-allowed_origins = [origin.strip() for origin in os.getenv("ECOFLEET_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173").split(",") if origin.strip()]
+allowed_origins = [origin.strip() for origin in os.getenv("ECOFLEET_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5174,http://localhost:5174").split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -208,13 +211,15 @@ def get_current_user(authorization: Optional[str] = Header(None), db: Session = 
         raise HTTPException(status_code=403, detail="Hesabınız aktif değil!")
     return {
         "id": user.id, "username": user.username, "email": user.email, "phone": user.phone,
-        "full_name": user.full_name, "role": user.role, "unit": user.unit, "title": user.title
+        "full_name": user.full_name, "role": user.role, "unit": user.unit, "title": user.title,
+        "tenant_id": getattr(user, "tenant_id", 1), "photo": user.photo
     }
 
 # --- DTO ŞEMALARI ---
 class LoginRequest(BaseModel):
     identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
     password: str
+    otp: Optional[str] = None
 
 class RegisterRequest(BaseModel):
     username: str
@@ -252,6 +257,9 @@ class BootstrapAdminRequest(BaseModel):
     unit: str = "Bilgi İşlem Dairesi Başkanlığı"
     title: str = "IT Sistem Mimarı"
 
+class RestoreDatabaseRequest(BaseModel):
+    backup_file: str
+
 # --- 1. BOOTSTRAP, GİRİŞ & KAYIT BAŞVURU SİSTEMİ ---
 @app.post("/api/auth/bootstrap-admin")
 def bootstrap_admin(data: BootstrapAdminRequest, db: Session = Depends(get_db)):
@@ -284,7 +292,8 @@ def bootstrap_admin(data: BootstrapAdminRequest, db: Session = Depends(get_db)):
         is_active=True,
         approval_status="Approved",
         approved_by="SYSTEM_BOOTSTRAP",
-        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        tenant_id=1
     )
     db.add(admin)
     db.commit()
@@ -293,46 +302,112 @@ def bootstrap_admin(data: BootstrapAdminRequest, db: Session = Depends(get_db)):
     return {"message": "İlk admin hesabı oluşturuldu.", "username": admin.username, "role": admin.role}
 
 @app.post("/api/auth/login")
-def login(data: LoginRequest, db: Session = Depends(get_db)):
+def login(data: LoginRequest, http_request: Request, db: Session = Depends(get_db)):
     ident = data.identifier.strip()
     ident_low = ident.lower()
+    ip_address = http_request.client.host if http_request.client else "unknown"
 
     user = db.query(models.User).filter(
-        or_(
-            models.User.username == ident_low,
-            models.User.email == ident_low,
-            models.User.phone == ident
-        )
+        or_(models.User.username == ident_low, models.User.email == ident_low, models.User.phone == ident)
     ).first()
 
     if not user:
+        db.add(models.SecurityEvent(
+            tenant_id=getattr(user, "tenant_id", 1), ip_address=ip_address, username=ident,
+            event_type="FAILED_LOGIN_UNKNOWN_USER", risk_score=35, blocked=False,
+            details="Bilinmeyen kullanıcı denemesi", created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ))
+        db.commit()
         raise HTTPException(status_code=401, detail="Kullanıcı adı, e-posta veya telefon numarası bulunamadı!")
 
+    tenant_id = getattr(user, "tenant_id", 1)
+    if getattr(user, "locked_until", ""):
+        try:
+            locked_until = datetime.strptime(user.locked_until, "%Y-%m-%d %H:%M:%S")
+            if locked_until > datetime.now():
+                db.add(models.SecurityEvent(tenant_id=tenant_id, ip_address=ip_address, username=user.username,
+                    event_type="LOCKOUT_BLOCK", risk_score=100, blocked=True,
+                    details="Kilitleme süresince giriş engellendi", created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+                db.commit()
+                raise HTTPException(status_code=423, detail="Hesap geçici olarak kilitlendi. Biraz sonra tekrar deneyin.")
+        except ValueError:
+            user.locked_until = ""
+
     if user.password_hash != hash_password(data.password):
+        user.failed_login_attempts = (getattr(user, "failed_login_attempts", 0) or 0) + 1
+        risk_score = min(100, user.failed_login_attempts * 20)
+        blocked = user.failed_login_attempts >= 5
+        if blocked:
+            user.locked_until = (datetime.now() + timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S")
+        db.add(models.SecurityEvent(tenant_id=tenant_id, ip_address=ip_address, username=user.username,
+            event_type="FAILED_LOGIN", risk_score=risk_score, blocked=blocked,
+            details=f"{user.failed_login_attempts}. hatalı parola denemesi", created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        db.commit()
+        if blocked:
+            raise HTTPException(status_code=423, detail="5 hatalı deneme nedeniyle hesap 15 dakika kilitlendi.")
         raise HTTPException(status_code=401, detail="Hatalı şifre girdiniz!")
 
-    if user.approval_status == "Pending" or not user.is_active:
-        raise HTTPException(
-            status_code=403,
-            detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır! Onaylandıktan sonra giriş yapabilirsiniz."
-        )
+    user.failed_login_attempts = 0
+    user.locked_until = ""
 
+    if user.approval_status == "Pending" or not user.is_active:
+        db.commit()
+        raise HTTPException(status_code=403, detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır!")
     if user.approval_status == "Rejected":
+        db.commit()
         raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
 
+    require_otp = os.getenv("ECOFLEET_REQUIRE_EMAIL_OTP", "1") == "1"
+    if require_otp:
+        now = datetime.now()
+        code_valid = False
+        if getattr(user, "verification_expires", ""):
+            try:
+                code_valid = datetime.strptime(user.verification_expires, "%Y-%m-%d %H:%M:%S") > now
+            except ValueError:
+                code_valid = False
+
+        if not data.otp:
+            code = f"{secrets.randbelow(1000000):06d}"
+            user.verification_code = hash_password(code)
+            user.verification_expires = (now + timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+            db.commit()
+            db.add(models.SecurityEvent(tenant_id=tenant_id, ip_address=ip_address, username=user.username,
+                event_type="OTP_SENT", risk_score=10, blocked=False,
+                details="E-posta doğrulama kodu oluşturuldu", created_at=now.strftime("%Y-%m-%d %H:%M:%S")))
+            db.commit()
+            try:
+                send_email_otp(user.email, code)
+            except Exception as exc:
+                db.add(models.SecurityEvent(tenant_id=tenant_id, ip_address=ip_address, username=user.username,
+                    event_type="OTP_EMAIL_FAILED", risk_score=45, blocked=False,
+                    details=str(exc), created_at=now.strftime("%Y-%m-%d %H:%M:%S")))
+                db.commit()
+            response = {"otp_required": True, "message": "E-posta doğrulama kodu gönderildi."}
+            if os.getenv("ECOFLEET_EMAIL_OTP_MODE", "demo") == "demo":
+                response["demo_code"] = code
+            return response
+
+        if not code_valid or user.verification_code != hash_password(str(data.otp).strip()):
+            db.add(models.SecurityEvent(tenant_id=tenant_id, ip_address=ip_address, username=user.username,
+                event_type="INVALID_OTP", risk_score=55, blocked=False,
+                details="Geçersiz veya süresi dolmuş OTP", created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+            db.commit()
+            raise HTTPException(status_code=401, detail="E-posta doğrulama kodu geçersiz veya süresi dolmuş!")
+
+        user.email_verified = True
+        user.verification_code = ""
+        user.verification_expires = ""
+
+    db.commit()
     token = create_signed_token(user.id)
-    user_info = {
-        "id": user.id,
-        "username": user.username,
-        "email": user.email,
-        "phone": user.phone,
-        "full_name": user.full_name,
-        "role": user.role,
-        "unit": user.unit,
-        "title": user.title,
-        "photo": user.photo
-    }
+    user_info = {"id": user.id, "username": user.username, "email": user.email, "phone": user.phone,
+        "full_name": user.full_name, "role": user.role, "unit": user.unit, "title": user.title, "photo": user.photo}
+    db.add(models.SecurityEvent(tenant_id=tenant_id, ip_address=ip_address, username=user.username,
+        event_type="LOGIN_SUCCESS", risk_score=0, blocked=False,
+        details="Başarılı giriş", created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
     save_audit(db, f"{user.full_name} ({user.role})", "GİRİŞ_YAPILDI", f"'{user.username}' hesabı ile oturum açıldı.")
+    db.commit()
     return {"token": token, "user": user_info}
 
 @app.post("/api/auth/register")
@@ -370,7 +445,7 @@ def register_account(data: RegisterRequest, db: Session = Depends(get_db)):
     push_notification(
         db, data.full_name.strip(), "aday_kullanici", "KULLANICI_ONAY",
         f"Yeni Kayıt Başvurusu: {data.full_name.strip()}",
-        f"{data.unit} biriminden {data.full_name} ({email} / {phone}) hesap onayı bekliyor."
+        f"{data.unit} biriminden {data.full_name} adlı kullanıcının hesap onayı bekliyor."
     )
     save_audit(db, data.full_name.strip(), "KAYIT_BAŞVURUSU", f"'{uname}' hesabı onay beklemek üzere kaydedildi.")
     return {"message": "Kayıt başvurunuz alındı! Admin veya Yetkili onayından sonra giriş yapabilirsiniz."}
@@ -382,7 +457,7 @@ def list_users(current_user: dict = Depends(get_current_user), db: Session = Dep
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Kullanıcı iletişim ve fotoğraf bilgilerini yalnızca Yetkili ve Admin görebilir!")
 
-    users = db.query(models.User).order_by(models.User.id.desc()).all()
+    users = db.query(models.User).filter(models.User.tenant_id == current_user.get("tenant_id", 1)).order_by(models.User.id.desc()).all()
     return [
         {
             "id": u.id, "username": u.username, "email": u.email, "phone": u.phone,
@@ -491,12 +566,12 @@ def vehicle_to_dict(v: models.Vehicle) -> Dict[str, Any]:
 
 @app.get("/api/vehicles")
 def get_vehicles(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.Vehicle).order_by(models.Vehicle.id.desc()).all()
+    rows = db.query(models.Vehicle).filter(models.Vehicle.tenant_id == current_user.get("tenant_id", 1)).order_by(models.Vehicle.id.desc()).all()
     return [vehicle_to_dict(r) for r in rows]
 
 @app.get("/api/daily-km")
 def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.DailyKmLog).order_by(models.DailyKmLog.id.desc()).limit(500).all()
+    rows = db.query(models.DailyKmLog).filter(models.DailyKmLog.tenant_id == current_user.get("tenant_id", 1)).order_by(models.DailyKmLog.id.desc()).limit(500).all()
     return [
         {
             "id": r.id, "plate": r.plate, "date_str": r.date_str,
@@ -680,7 +755,7 @@ def delete_vehicle(
 # --- 4. OPERASYONEL MODÜLLER (ARIZA, YAKIT, MUAYENE, KAZA VB.) ---
 @app.get("/api/modules")
 def get_all_module_records(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.ModuleRecord).order_by(models.ModuleRecord.id.desc()).all()
+    rows = db.query(models.ModuleRecord).filter(models.ModuleRecord.tenant_id == getattr(current_user, "tenant_id", 1)).order_by(models.ModuleRecord.id.desc()).all()
     grouped: Dict[str, List[Dict[str, Any]]] = {
         "faults": [], "maintenance": [], "tires_battery": [], "insurance": [],
         "inspection": [], "accidents": [], "assignments": [], "usage": [], "fuel": [], "purchases": []
@@ -755,6 +830,9 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
 #excel'den taşıma portu
 @app.post("/api/modules/bulk-import")
 def bulk_import_module(data: BulkModuleRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    if current_user["role"] not in ("admin", "yetkili"):
+        raise HTTPException(status_code=403, detail="Toplu modül yükleme yetkiniz yok!")
+
     existing_hashes = {
         r[0] for r in db.query(models.ModuleRecord.row_hash)
         .filter(models.ModuleRecord.module_key == data.module_key).all()
@@ -801,7 +879,9 @@ def delete_module_record(record_id: int, current_user: dict = Depends(get_curren
 # --- 5. OKUNDU / OKUNMADI TİKLİ BİLDİRİM MERKEZİ ENDPOINTLERİ ---
 @app.get("/api/notifications")
 def get_notifications(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.NotificationLog).order_by(models.NotificationLog.id.desc()).limit(200).all()
+    if current_user["role"] not in ("admin", "yetkili"):
+        raise HTTPException(status_code=403, detail="Bildirim merkezini yalnızca Yetkili ve Admin görebilir!")
+    rows = db.query(models.NotificationLog).filter(models.NotificationLog.tenant_id == current_user.get("tenant_id", 1)).order_by(models.NotificationLog.id.desc()).limit(200).all()
     return [
         {
             "id": r.id, "timestamp": r.timestamp, "actor_user": r.actor_user,
@@ -843,12 +923,74 @@ def get_audit_logs(current_user: dict = Depends(get_current_user), db: Session =
     return db.query(models.AuditLog).order_by(models.AuditLog.id.desc()).limit(250).all()
 
 @app.post("/api/admin/backup-database")
-def create_database_backup(current_user: dict = Depends(get_current_user)):
+def create_database_backup(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Bu işlem sadece admin yetkisine sahip kullanıcılar içindir!")
     try:
         target = backup_database(BACKUP_DIR)
-        save_audit(db=SessionLocal(), user=current_user["full_name"], action="VERİTABANI_YEDEĞİ", details=str(target))
+        save_audit(db=db, user=current_user["full_name"], action="VERİTABANI_YEDEĞİ", details=str(target))
         return {"message": "Veritabanı yedeği oluşturuldu.", "file": str(target)}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Yedek alınamadı: {exc}")
+
+def send_email_otp(to_email: str, code: str):
+    smtp_host = os.getenv("SMTP_HOST", "")
+    smtp_port = int(os.getenv("SMTP_PORT", "587") or "587")
+    smtp_user = os.getenv("SMTP_USER", "")
+    smtp_password = os.getenv("SMTP_PASSWORD", "")
+    smtp_sender = os.getenv("SMTP_FROM", smtp_user)
+    if not smtp_host or not smtp_sender or not to_email:
+        return False
+
+    message = EmailMessage()
+    message["Subject"] = "EcoFleet giriş doğrulama kodu"
+    message["From"] = smtp_sender
+    message["To"] = to_email
+    message.set_content(f"Giriş doğrulama kodunuz: {code}\nKod 10 dakika geçerlidir.")
+
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+        server.ehlo()
+        server.starttls()
+        if smtp_user:
+            server.login(smtp_user, smtp_password)
+        server.send_message(message)
+    return True
+
+@app.post("/api/admin/restore-database")
+def restore_database(data: RestoreDatabaseRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Yedek geri yükleme sadece adminedir!")
+
+    backup_dir = Path(BACKUP_DIR).resolve()
+    requested = (backup_dir / data.backup_file).resolve()
+    if not str(requested).startswith(str(backup_dir)) or not requested.is_file():
+        raise HTTPException(status_code=400, detail="Yedek dosyası bulunamadı veya klasör dışına erişim engellendi!")
+
+    try:
+        payload = json.loads(requested.read_text(encoding="utf-8"))
+        if payload.get("format") != "ecofleet-json-backup":
+            raise HTTPException(status_code=400, detail="Geçersiz EcoFleet yedek formatı!")
+
+        tables = payload.get("tables", {})
+        table_order = ["security_events", "login_challenges", "audit_logs", "notifications", "module_records", "daily_km_logs", "vehicles", "users", "tenants"]
+        with engine.begin() as connection:
+            from sqlalchemy import text
+            for table_name in table_order:
+                rows = tables.get(table_name, [])
+                if not rows:
+                    continue
+                connection.execute(text(f'DELETE FROM {table_name}'))
+                for row in rows:
+                    columns = [k for k in row.keys()]
+                    if not columns:
+                        continue
+                    column_sql = ', '.join(f'"{col}"' for col in columns)
+                    value_sql = ', '.join(f':{col}' for col in columns)
+                    connection.execute(text(f'INSERT INTO {table_name} ({column_sql}) VALUES ({value_sql})'), row)
+
+        save_audit(db, current_user["full_name"], "VERİTABANI_GERİ_YÜKLENDİ", str(requested))
+        return {"message": "Veritabanı yedeği geri yüklendi.", "file": str(requested)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Yedek geri yükleme hatası: {exc}")

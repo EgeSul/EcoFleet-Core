@@ -4,22 +4,26 @@ from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-# Yerel kullanım ve Docker için ortam değişkenleri desteklenir.
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATABASE_PATH = Path(os.getenv("ECOFLEET_DATABASE_PATH", str(PROJECT_ROOT / "ecofleet.db"))).resolve()
-DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-SQLALCHEMY_DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DATABASE_URL:
+    legacy_path = os.getenv("ECOFLEET_DATABASE_PATH", "")
+    if legacy_path:
+        database_path = Path(legacy_path).resolve()
+        database_path.parent.mkdir(parents=True, exist_ok=True)
+        DATABASE_URL = f"sqlite:///{database_path.as_posix()}"
+    else:
+        project_root = Path(__file__).resolve().parent.parent
+        database_path = project_root / "ecofleet.db"
+        DATABASE_URL = f"sqlite:///{database_path.as_posix()}"
 
-# Motoru (Engine) Başlat
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
-)
+engine_options = {}
+if DATABASE_URL.startswith("sqlite"):
+    engine_options["connect_args"] = {"check_same_thread": False}
 
-# Oturum (Session) Fabrikası
+engine = create_engine(DATABASE_URL, **engine_options)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-# Modellerin (Tabloların) Türeyeceği Ana Sınıf
 Base = declarative_base()
+
 
 def get_db():
     db = SessionLocal()
@@ -30,28 +34,40 @@ def get_db():
 
 
 def backup_database(backup_dir: str, retention_days: int = 30) -> Path:
-    """SQLite'un canlı yedeğini tutarlı biçimde alır ve eski yedeleri temizler."""
-    import sqlite3
+    """Create a portable JSON export for PostgreSQL/SQLite SaaS backups."""
+    import json
     from datetime import datetime, timedelta
+    from sqlalchemy import text
 
     target_dir = Path(backup_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = target_dir / f"ecofleet-{stamp}.db"
+    target = target_dir / f"ecofleet-{stamp}.json"
 
-    source = sqlite3.connect(str(DATABASE_PATH))
-    destination = sqlite3.connect(str(target))
-    try:
-        source.backup(destination)
-    finally:
-        destination.close()
-        source.close()
+    table_names = [
+        "users", "vehicles", "daily_km_logs", "module_records",
+        "notifications", "audit_logs", "tenants", "login_challenges",
+        "security_events"
+    ]
+    payload = {"format": "ecofleet-json-backup", "created_at": datetime.now().isoformat(), "tables": {}}
+
+    with engine.connect() as connection:
+        for table_name in table_names:
+            try:
+                result = connection.execute(text(f'SELECT * FROM {table_name}'))
+                payload["tables"][table_name] = [dict(row._mapping) for row in result]
+            except Exception:
+                payload["tables"][table_name] = []
+
+    def json_default(value):
+        return str(value) if hasattr(value, "isoformat") else repr(value)
+
+    target.write_text(json.dumps(payload, ensure_ascii=False, default=json_default, indent=2), encoding="utf-8")
 
     cutoff = datetime.now() - timedelta(days=max(1, retention_days))
-    for old_file in target_dir.glob("ecofleet-*.db"):
+    for old_file in target_dir.glob("ecofleet-*.json"):
         try:
-            modified = datetime.fromtimestamp(old_file.stat().st_mtime)
-            if modified < cutoff:
+            if datetime.fromtimestamp(old_file.stat().st_mtime) < cutoff:
                 old_file.unlink()
         except OSError:
             pass
