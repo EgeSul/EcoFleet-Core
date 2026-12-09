@@ -195,7 +195,7 @@ def verify_signed_token(token: str) -> Optional[int]:
         return int(uid_str) if hmac.compare_digest(sig, expected) else None
     except Exception:
         return None
-
+# --- KULLANICI KİMLİK DOĞRULAMA bootstrap-admin ---
 def get_current_user(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Oturum açmanız gerekiyor!")
@@ -242,7 +242,56 @@ class BulkModuleRequest(BaseModel):
     module_key: str
     rows: List[Dict[str, Any]]
 
-# --- 1. GİRİŞ (KULLANICI ADI / E-POSTA / TELEFON) & KAYIT BAŞVURU SİSTEMİ ---
+class BootstrapAdminRequest(BaseModel):
+    bootstrap_key: str
+    username: str
+    email: str
+    phone: str
+    password: str
+    full_name: str
+    unit: str = "Bilgi İşlem Dairesi Başkanlığı"
+    title: str = "IT Sistem Mimarı"
+
+# --- 1. BOOTSTRAP, GİRİŞ & KAYIT BAŞVURU SİSTEMİ ---
+@app.post("/api/auth/bootstrap-admin")
+def bootstrap_admin(data: BootstrapAdminRequest, db: Session = Depends(get_db)):
+    """Veritabanı ilk kez kurulurken tekil başlangıç adminini oluşturur."""
+    configured_key = os.getenv("ECOFLEET_BOOTSTRAP_KEY", "")
+    if not configured_key:
+        raise HTTPException(status_code=503, detail="Bootstrap anahtarı sunucu ortamında tanımlı değil!")
+    if not secrets.compare_digest(str(data.bootstrap_key), configured_key):
+        raise HTTPException(status_code=403, detail="Bootstrap anahtarı geçersiz!")
+
+    if db.query(models.User).filter(models.User.role == "admin").first():
+        raise HTTPException(status_code=409, detail="Sistemde zaten bir admin hesabı bulunuyor!")
+
+    username = data.username.strip().lower()
+    email = data.email.strip().lower()
+    if len(username) < 3 or len(data.full_name.strip()) < 3 or len(data.password) < 8:
+        raise HTTPException(status_code=400, detail="Kullanıcı adı, ad soyad ve en az 8 karakterlik şifre zorunludur!")
+    if db.query(models.User).filter(or_(models.User.username == username, models.User.email == email)).first():
+        raise HTTPException(status_code=409, detail="Bu kullanıcı adı veya e-posta zaten kullanımda!")
+
+    admin = models.User(
+        username=username,
+        email=email,
+        phone=data.phone.strip(),
+        password_hash=hash_password(data.password),
+        full_name=data.full_name.strip(),
+        role="admin",
+        unit=data.unit.strip() or "Bilgi İşlem Dairesi Başkanlığı",
+        title=data.title.strip() or "IT Sistem Mimarı",
+        is_active=True,
+        approval_status="Approved",
+        approved_by="SYSTEM_BOOTSTRAP",
+        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    )
+    db.add(admin)
+    db.commit()
+    db.refresh(admin)
+    save_audit(db, admin.full_name, "BOOTSTRAP_ADMIN", f"İlk admin '{admin.username}' tek-seferlik bootstrap ile oluşturuldu.")
+    return {"message": "İlk admin hesabı oluşturuldu.", "username": admin.username, "role": admin.role}
+
 @app.post("/api/auth/login")
 def login(data: LoginRequest, db: Session = Depends(get_db)):
     ident = data.identifier.strip()
@@ -457,7 +506,7 @@ def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Sessio
         }
         for r in rows
     ]
-
+ # ARAÇ DÜZENLEME İKİYE AYRILDIĞI İÇİN PERSONEL VE YETKİLİ/ADMİN AYRI KONTROL
 @app.post("/api/vehicles/save")
 def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     vid = payload.get("id")
@@ -525,7 +574,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         target = db.query(models.Vehicle).filter(models.Vehicle.id == vid).first()
         if not target:
             raise HTTPException(status_code=404, detail="Araç bulunamadı!")
-        old_km = float(target.km or 0)
+        old_km = float(target.km or 0) #Bu şu demek: Aynı birimde çalışan A personeli, kendi zimmetinde olmayan ama aynı birimde görünen B personelinin aracını da düzenleyebilir. Eğer amaç "birim içi herkes kendi biriminin araçlarına müdahale edebilsin" ise doğru; ama "sadece bizzat zimmetli kişi düzenlesin" istiyorsan o 3. satır istenmeyen bir kapı açıyor olabilir.
         for k, val in clean_data.items():
             setattr(target, k, val)
         target.plate_norm = p_norm
@@ -582,7 +631,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
                 continue
             old_km = float(existing.km or 0)
             for k, val in clean_data.items():
-                if val != "":
+                if val != "": #SADECE DOLU OLANLARI GÜNCELLE, BOŞ OLANLARI ATLA
                     setattr(existing, k, val)
             existing.data_hash = compute_dict_hash({k: getattr(existing, k, "") for k in VEHICLE_KEYS})
             new_km = float(existing.km or 0)
@@ -644,7 +693,7 @@ def get_all_module_records(current_user: dict = Depends(get_current_user), db: S
         grouped.setdefault(r.module_key, []).append(item)
     return grouped
 
-@app.post("/api/modules/create")
+@app.post("/api/modules/create")#Tekil Modül Kaydı Ekleme
 def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     r_hash = compute_dict_hash({"mod": data.module_key, **data.record}, ignore_keys=["id"])
     if db.query(models.ModuleRecord).filter(models.ModuleRecord.row_hash == r_hash).first():
@@ -703,7 +752,7 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
         plate
     )
     return {"message": "Kayıt başarıyla eklendi ve bildirim oluşturuldu."}
-
+#excel'den taşıma portu
 @app.post("/api/modules/bulk-import")
 def bulk_import_module(data: BulkModuleRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     existing_hashes = {

@@ -12,6 +12,7 @@ services:
       ECOFLEET_SECRET_KEY: ${ECOFLEET_SECRET_KEY:-change-me-in-production}
       ECOFLEET_CORS_ORIGINS: ${ECOFLEET_CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173}
       ECOFLEET_BACKUP_INTERVAL_SECONDS: ${ECOFLEET_BACKUP_INTERVAL_SECONDS:-21600}
+      ECOFLEET_BOOTSTRAP_KEY: ${ECOFLEET_BOOTSTRAP_KEY:-}
     volumes:
       - ecofleet-data:/data
     expose:
@@ -27,7 +28,7 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:5173:80"
+      - "127.0.0.1:5174:80"
 
 volumes:
   ecofleet-data:
