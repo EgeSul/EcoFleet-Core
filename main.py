@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from loguru import logger
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
+from services.vehicle_service import VehicleService
 
 sys.path.append(os.path.abspath("./EcoFleet.API"))
 from database import engine, get_db, SessionLocal, backup_database
@@ -206,9 +207,16 @@ def get_current_user(authorization: Optional[str] = Header(None), db: Session = 
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user or not user.is_active or user.approval_status != "Approved":
         raise HTTPException(status_code=403, detail="Hesabınız aktif değil!")
+    if not user.tenant_id:
+        raise HTTPException(status_code=401, detail="Hesabınıza tanımlı aktif bir kurum (tenant) bulunamadı!")
+    if not user.tenant_id:
+        user.tenant_id = f"tenant_{user.id}"
+        db.commit()
+        raise HTTPException(status_code=401, detail="Hesabınızın tenant ID'si oluşturuluyor, lütfen tekrar giriş yapın!")
     return {
         "id": user.id, "username": user.username, "email": user.email, "phone": user.phone,
-        "full_name": user.full_name, "role": user.role, "unit": user.unit, "title": user.title
+        "full_name": user.full_name, "role": user.role, "unit": user.unit, "title": user.title,
+        "tenant_id": user.tenant_id
     }
 
 # --- DTO ŞEMALARI ---
@@ -434,20 +442,25 @@ def create_user_direct(
     return {"message": f"{full_name} hesabı aktif olarak oluşturuldu."}
 
 # --- 3. ARAÇLAR, PERSONEL ZİMMETLİ DÜZENLEME & GÜNLÜK KM HESAPLAMA ---
-def vehicle_to_dict(v: models.Vehicle) -> Dict[str, Any]:
+def vehicle_to_dict(v: models.Vehicle) -> Dict[str, any]:
     res = {"id": v.id}
-    for k in VEHICLE_KEYS:
+    for k in VEHİCLE_KEYS:
         res[k] = getattr(v, k, "") or ""
-    return res
+        return res
 
 @app.get("/api/vehicles")
-def get_vehicles(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.Vehicle).order_by(models.Vehicle.id.desc()).all()
-    return [vehicle_to_dict(r) for r in rows]
+def get_hericles(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
+    rows = service.list_vehicles()
+    return[vehicle_to_dict(r) for r in rows]
+
+
+Python
 
 @app.get("/api/daily-km")
 def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.DailyKmLog).order_by(models.DailyKmLog.id.desc()).limit(500).all()
+    service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
+    rows = service.list_daily_km_logs(limit=500)
     return [
         {
             "id": r.id, "plate": r.plate, "date_str": r.date_str,
@@ -462,15 +475,16 @@ def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Sessio
 def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     vid = payload.get("id")
     role = current_user["role"]
+    service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
 
     # EĞER PERSONEL İSE: Sadece kendi sorumlu olduğu aracı ve sadece kısıtlı saha alanlarını düzenleyebilir!
     if role == "personel":
         if not vid:
             raise HTTPException(status_code=403, detail="Personel yeni araç kartı açamaz, yalnızca sorumlu olduğu aracı güncelleyebilir!")
-        target = db.query(models.Vehicle).filter(models.Vehicle.id == vid).first()
+        target = service.get_vehicle_by_id(vid)
         if not target:
             raise HTTPException(status_code=404, detail="Araç bulunamadı!")
-
+          
         is_responsible = (
             normalize_name(target.responsible) == normalize_name(current_user["full_name"])
             or normalize_name(target.responsible) == normalize_name(current_user["username"])
