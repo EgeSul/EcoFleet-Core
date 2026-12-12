@@ -10,12 +10,17 @@ services:
       ECOFLEET_BACKUP_DIR: /data/backups
       ECOFLEET_LOG_DIR: /data/logs
       ECOFLEET_SECRET_KEY: ${ECOFLEET_SECRET_KEY:-change-me-in-production}
-      ECOFLEET_CORS_ORIGINS: ${ECOFLEET_CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173}
+      ECOFLEET_CORS_ORIGINS: ${ECOFLEET_CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5174,http://localhost:5174}
       ECOFLEET_BACKUP_INTERVAL_SECONDS: ${ECOFLEET_BACKUP_INTERVAL_SECONDS:-21600}
+      ECOFLEET_BOOTSTRAP_KEY: ${ECOFLEET_BOOTSTRAP_KEY:-}
+      DATABASE_URL: postgresql://ecofleet:${POSTGRES_PASSWORD:-change-me-postgres}@postgres:5432/ecofleet
     volumes:
       - ecofleet-data:/data
     expose:
       - "8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   ui:
     build:
@@ -27,7 +32,26 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:5173:80"
+      - "127.0.0.1:5174:80"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ecofleet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ecofleet
+      POSTGRES_USER: ecofleet
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-postgres}
+    volumes:
+      - ecofleet-postgres:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ecofleet -d ecofleet"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
 volumes:
   ecofleet-data:
+  ecofleet-postgres:

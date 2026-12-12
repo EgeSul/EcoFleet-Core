@@ -89,9 +89,10 @@ docker compose ps
 
 Adresler:
 
-- Frontend: http://127.0.0.1:5173
-- API: http://127.0.0.1:5173/api
-- Swagger dokümantasyonu: http://127.0.0.1:5173/docs
+- Frontend: http://127.0.0.1:5174
+- API proxy: http://127.0.0.1:5174/api
+- Swagger dokümantasyonu: http://127.0.0.1:5174/docs
+- PostgreSQL: Docker içi `postgres:5432`
 
 > Bu Docker yapılandırmasındaki Swagger yolu UI proxy üzerinden `/docs` olarak da yayınlanabilir; nginx yalnızca `/api/` proxy kuralını tanımlar.
 
@@ -268,3 +269,54 @@ docker compose ps
 ## Lisans
 
 Bu proje MIT Lisansı ile yayımlanabilir; ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
+
+## SaaS Hazırlık Katmanı
+
+Phase 2 kapsamında sistem çok kiracı (multi-tenant) veri izolasyonu için `tenant_id` alanlarını kullanır.
+
+- `User`, `Vehicle`, `DailyKmLog`, `ModuleRecord`, `NotificationLog`, `AuditLog` modellerinde tenant ayrımı bulunur.
+- Kullanıcı oturum yanıtına tenant kimliği eklenir.
+- Kritik listeleme endpointleri tenant bazlı filtrelenir.
+- Araç verilerine `Ağır Vasıta`, `Kamyon`, `Kepçe`, `SUV`, `Sedan`, `Panelvan` ve `Kamyonet` sınıfı eklenebilir.
+- Girişte 5 hatalı parola denemesi hesabı 15 dakika kilitler.
+- Güvenlik olayları `SecurityEvent` tablosuna risk puanı ve IP bilgisiyle yazılır.
+- E-posta OTP doğrulaması vardır; SMTP bilgileri ortam değişkenleriyle tanımlanır.
+
+## PostgreSQL Geçişi
+
+Docker Compose PostgreSQL 16 servisinden kullanılır:
+
+```yaml
+DATABASE_URL=postgresql://ecofleet:<şifre>@postgres:5432/ecofleet
+```
+
+Yerel SQLite modu hala desteklenir. `DATABASE_URL` tanımlı değilse SQLite fallback kullanılır.
+
+## OTP ve SMTP
+
+`.env.example` içindeki SMTP değişkenleri üretim ortamında doldurulmalıdır:
+
+```text
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASSWORD=
+SMTP_FROM=
+ECOFLEET_REQUIRE_EMAIL_OTP=1
+ECOFLEET_EMAIL_OTP_MODE=production
+```
+
+Demo modu için `ECOFLEET_EMAIL_OTP_MODE=demo` kullanılabilir. Üretimde demo kodu açıkça API cevabına eklenmemelidir.
+
+## Yedek Geri Yükleme
+
+Admin kullanıcılar JSON yedeğini geri yükleyebilir:
+
+```http
+POST /api/admin/restore-database
+Content-Type: application/json
+
+{"backup_file":"ecofleet-YYYYMMDD-HHMMSS.json"}
+```
+
+Geri yükleme endpointi yalnız admin kullanıcıya açıktır ve dosya yolu `BACKUP_DIR` klasörü dışına çıkamaz.
