@@ -4,7 +4,7 @@ import json
 import hashlib
 import secrets
 import hmac
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Dict, Any, Optional
 from contextlib import asynccontextmanager
 import asyncio
@@ -15,11 +15,13 @@ from pydantic import BaseModel
 from loguru import logger
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
-from services.vehicle_service import VehicleService
 
+# EcoFleet.API yolu, models'i kullanan servislerden ÖNCE eklenmelidir
 sys.path.append(os.path.abspath("./EcoFleet.API"))
-from database import engine, get_db, SessionLocal, backup_database
+from database import engine, get_db, backup_database
 import models
+from services.vehicle_service import VehicleService
+from services.module_service import ModuleService
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -42,19 +44,24 @@ VEHICLE_KEYS = [
 # Personelin kendi zimmetli aracında değiştirebileceği güvenli saha alanları
 PERSONNEL_ALLOWED_VEHICLE_KEYS = {"km", "status", "garage", "tire", "note", "photo"}
 
+
 def hash_password(password: str) -> str:
     return hashlib.sha256(f"MUSKI_SALT_{password}".encode("utf-8")).hexdigest()
+
 
 def normalize_plate(plate: str) -> str:
     return "".join(ch for ch in str(plate or "").upper() if ch.isalnum())
 
+
 def normalize_name(name: str) -> str:
     return " ".join(str(name or "").strip().lower().split())
+
 
 def format_display_plate(plate: str) -> str:
     return " ".join(str(plate or "").strip().upper().split())
 
-def compute_dict_hash(data: Dict[str, Any], ignore_keys: List[str] = None) -> str:
+
+def compute_dict_hash(data: Dict[str, Any], ignore_keys: Optional[List[str]] = None) -> str:
     ignore = set(ignore_keys or [])
     clean_items = {
         str(k).strip().lower(): str(v or "").strip().lower()
@@ -64,26 +71,31 @@ def compute_dict_hash(data: Dict[str, Any], ignore_keys: List[str] = None) -> st
     raw = json.dumps(clean_items, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-def save_audit(db: Session, user: str, action: str, details: str):
+
+def save_audit(db: Session, tenant_id: int, user: str, action: str, details: str):
     log = models.AuditLog(
+        tenant_id=tenant_id,
         timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         user=user,
         action=action,
-        details=details
+        details=details,
     )
     db.add(log)
     db.commit()
 
+
 def push_notification(
     db: Session,
+    tenant_id: int,
     actor_user: str,
     actor_role: str,
     category: str,
     title: str,
     details: str,
-    plate: str = ""
+    plate: str = "",
 ):
     notif = models.NotificationLog(
+        tenant_id=tenant_id,
         timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         actor_user=actor_user,
         actor_role=actor_role,
@@ -91,12 +103,20 @@ def push_notification(
         plate=plate,
         title=title,
         details=details,
-        is_read=False
+        is_read=False,
     )
     db.add(notif)
     db.commit()
 
-def record_daily_km_movement(db: Session, plate: str, km_val: float, editor_name: str, baseline_km: Optional[float] = None):
+
+def record_daily_km_movement(
+    db: Session,
+    tenant_id: int,
+    plate: str,
+    km_val: float,
+    editor_name: str,
+    baseline_km: Optional[float] = None,
+):
     """Gün içerisinde yapılan ilk KM ve son KM düzenlemesini takip eder ve günlük farkı hesaplar."""
     if km_val <= 0:
         return
@@ -105,14 +125,16 @@ def record_daily_km_movement(db: Session, plate: str, km_val: float, editor_name
     now_time = datetime.now().strftime("%H:%M:%S")
 
     log = db.query(models.DailyKmLog).filter(
+        models.DailyKmLog.tenant_id == tenant_id,
         models.DailyKmLog.plate == p_disp,
-        models.DailyKmLog.date_str == today_str
+        models.DailyKmLog.date_str == today_str,
     ).first()
 
     if not log:
         start_km = baseline_km if (baseline_km is not None and baseline_km > 0 and baseline_km <= km_val) else km_val
         diff = max(0.0, km_val - start_km)
         log = models.DailyKmLog(
+            tenant_id=tenant_id,
             plate=p_disp,
             date_str=today_str,
             first_km=start_km,
@@ -122,7 +144,7 @@ def record_daily_km_movement(db: Session, plate: str, km_val: float, editor_name
             last_edit_time=now_time,
             first_editor=editor_name,
             last_editor=editor_name,
-            edit_count=1
+            edit_count=1,
         )
         db.add(log)
     else:
@@ -137,16 +159,16 @@ def record_daily_km_movement(db: Session, plate: str, km_val: float, editor_name
         log.edit_count = (log.edit_count or 1) + 1
     db.commit()
 
-# --- BAŞLANGIÇ VERİLERİ (IT BİRİMİ 3 ÖZEL HESAP & ZENGİN ÖRNEK VERİ) ---
-# Demo seed kaldırıldı; bu fonksiyon kullanıcı verisi oluşturmaz.
+
+# --- BAŞLANGIÇ VERİLERİ ---
 def seed_initial_data():
     return None
 
-# Demo verileri kaynaktan çıkarılmıştır. Boş veritabanında kayıtlar kullanıcı işlemleriyle oluşturulur.
 
 # --- YEDEKLEME İŞLEMLERİ ---
 BACKUP_DIR = os.getenv("ECOFLEET_BACKUP_DIR", os.path.abspath("./backups"))
 BACKUP_INTERVAL_SECONDS = int(os.getenv("ECOFLEET_BACKUP_INTERVAL_SECONDS", str(6 * 60 * 60)))
+
 
 async def backup_scheduler():
     while True:
@@ -156,6 +178,7 @@ async def backup_scheduler():
             logger.info(f"Otomatik veritabani yedegi: {target}")
         except Exception as exc:
             logger.exception(f"Otomatik veritabani yedekleme hatasi: {exc}")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -168,10 +191,15 @@ async def lifespan(app: FastAPI):
     yield
     task.cancel()
 
+
 # --- UYGULAMA VE YETKİ KONTROLÜ ---
 app = FastAPI(title="MUSKİ Kurumsal Filo, Arıza & Finans ERP API", version="7.0.0", lifespan=lifespan)
 
-allowed_origins = [origin.strip() for origin in os.getenv("ECOFLEET_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173").split(",") if origin.strip()]
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv("ECOFLEET_CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -185,9 +213,11 @@ if not _secret:
     _secret = secrets.token_hex(32)
 SECRET_KEY = _secret.encode("utf-8")
 
+
 def create_signed_token(user_id: int) -> str:
     sig = hmac.new(SECRET_KEY, str(user_id).encode(), hashlib.sha256).hexdigest()
     return f"{user_id}.{sig}"
+
 
 def verify_signed_token(token: str) -> Optional[int]:
     try:
@@ -196,6 +226,7 @@ def verify_signed_token(token: str) -> Optional[int]:
         return int(uid_str) if hmac.compare_digest(sig, expected) else None
     except Exception:
         return None
+
 
 def get_current_user(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
     if not authorization or not authorization.startswith("Bearer "):
@@ -209,22 +240,27 @@ def get_current_user(authorization: Optional[str] = Header(None), db: Session = 
         raise HTTPException(status_code=403, detail="Hesabınız aktif değil!")
     if not user.tenant_id:
         raise HTTPException(status_code=401, detail="Hesabınıza tanımlı aktif bir kurum (tenant) bulunamadı!")
-    if not user.tenant_id:
-        user.tenant_id = f"tenant_{user.id}"
-        db.commit()
-        raise HTTPException(status_code=401, detail="Hesabınızın tenant ID'si oluşturuluyor, lütfen tekrar giriş yapın!")
     return {
-        "id": user.id, "username": user.username, "email": user.email, "phone": user.phone,
-        "full_name": user.full_name, "role": user.role, "unit": user.unit, "title": user.title,
-        "tenant_id": user.tenant_id
+        "id": user.id,
+        "username": user.username,
+        "email": user.email or "",
+        "phone": user.phone,
+        "full_name": user.full_name,
+        "role": user.role,
+        "unit": user.unit,
+        "title": user.title,
+        "tenant_id": user.tenant_id,
     }
+
 
 # --- DTO ŞEMALARI ---
 class LoginRequest(BaseModel):
     identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
     password: str
 
+
 class RegisterRequest(BaseModel):
+    tenant_id: int = 1
     username: str
     email: str
     phone: str
@@ -234,21 +270,26 @@ class RegisterRequest(BaseModel):
     title: Optional[str] = "Saha Personeli"
     photo: Optional[str] = ""
 
+
 class UserApprovalAction(BaseModel):
     confirm_full_name: str  # Güvenlik için kullanıcının tam adını yazma zorunluluğu
     target_role: str        # 'personel', 'yetkili', 'admin'
     approve: bool = True
 
+
 class BulkVehiclesRequest(BaseModel):
     rows: List[Dict[str, Any]]
+
 
 class ModuleRecordRequest(BaseModel):
     module_key: str
     record: Dict[str, Any]
 
+
 class BulkModuleRequest(BaseModel):
     module_key: str
     rows: List[Dict[str, Any]]
+
 
 # --- 1. GİRİŞ (KULLANICI ADI / E-POSTA / TELEFON) & KAYIT BAŞVURU SİSTEMİ ---
 @app.post("/api/auth/login")
@@ -260,7 +301,7 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
         or_(
             models.User.username == ident_low,
             models.User.email == ident_low,
-            models.User.phone == ident
+            models.User.phone == ident,
         )
     ).first()
 
@@ -273,42 +314,61 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
     if user.approval_status == "Pending" or not user.is_active:
         raise HTTPException(
             status_code=403,
-            detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır! Onaylandıktan sonra giriş yapabilirsiniz."
+            detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır! Onaylandıktan sonra giriş yapabilirsiniz.",
         )
 
     if user.approval_status == "Rejected":
         raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
 
+    if not user.tenant_id:
+        raise HTTPException(status_code=403, detail="Hesabınıza tanımlı aktif bir kurum bulunamadı!")
+
     token = create_signed_token(user.id)
     user_info = {
         "id": user.id,
+        "tenant_id": user.tenant_id,
         "username": user.username,
-        "email": user.email,
+        "email": user.email or "",
         "phone": user.phone,
         "full_name": user.full_name,
         "role": user.role,
         "unit": user.unit,
         "title": user.title,
-        "photo": user.photo
+        "photo": user.photo,
     }
-    save_audit(db, f"{user.full_name} ({user.role})", "GİRİŞ_YAPILDI", f"'{user.username}' hesabı ile oturum açıldı.")
+    save_audit(
+        db,
+        user.tenant_id,
+        f"{user.full_name} ({user.role})",
+        "GİRİŞ_YAPILDI",
+        f"'{user.username}' hesabı ile oturum açıldı.",
+    )
     return {"token": token, "user": user_info}
+
 
 @app.post("/api/auth/register")
 def register_account(data: RegisterRequest, db: Session = Depends(get_db)):
     uname = data.username.strip().lower()
-    email = data.email.strip().lower()
+    email = data.email.strip().lower() or None
     phone = data.phone.strip()
+    tenant_id = data.tenant_id
 
     if not uname or not data.full_name.strip() or len(data.password) < 4:
         raise HTTPException(status_code=400, detail="Ad soyad, kullanıcı adı ve en az 4 haneli şifre zorunludur!")
 
-    if db.query(models.User).filter(models.User.username == uname).first():
-        raise HTTPException(status_code=400, detail=f"'{uname}' kullanıcı adı zaten kayıtlı!")
-    if email and db.query(models.User).filter(models.User.email == email).first():
-        raise HTTPException(status_code=400, detail=f"'{email}' e-posta adresi zaten sistemde kayıtlı!")
+    if db.query(models.User).filter(
+        models.User.tenant_id == tenant_id,
+        models.User.username == uname,
+    ).first():
+        raise HTTPException(status_code=400, detail=f"'{uname}' kullanıcı adı bu kurumda zaten kayıtlı!")
+    if email and db.query(models.User).filter(
+        models.User.tenant_id == tenant_id,
+        models.User.email == email,
+    ).first():
+        raise HTTPException(status_code=400, detail=f"'{email}' e-posta adresi bu kurumda zaten kayıtlı!")
 
     new_user = models.User(
+        tenant_id=tenant_id,
         username=uname,
         email=email,
         phone=phone,
@@ -321,56 +381,84 @@ def register_account(data: RegisterRequest, db: Session = Depends(get_db)):
         is_active=False,
         approval_status="Pending",
         approved_by="",
-        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
     db.add(new_user)
     db.commit()
 
     push_notification(
-        db, data.full_name.strip(), "aday_kullanici", "KULLANICI_ONAY",
+        db,
+        tenant_id,
+        data.full_name.strip(),
+        "aday_kullanici",
+        "KULLANICI_ONAY",
         f"Yeni Kayıt Başvurusu: {data.full_name.strip()}",
-        f"{data.unit} biriminden {data.full_name} ({email} / {phone}) hesap onayı bekliyor."
+        f"{data.unit} biriminden {data.full_name} ({email or '-'} / {phone}) hesap onayı bekliyor.",
     )
-    save_audit(db, data.full_name.strip(), "KAYIT_BAŞVURUSU", f"'{uname}' hesabı onay beklemek üzere kaydedildi.")
+    save_audit(
+        db,
+        tenant_id,
+        data.full_name.strip(),
+        "KAYIT_BAŞVURUSU",
+        f"'{uname}' hesabı onay beklemek üzere kaydedildi.",
+    )
     return {"message": "Kayıt başvurunuz alındı! Admin veya Yetkili onayından sonra giriş yapabilirsiniz."}
+
 
 # --- 2. KULLANICI YÖNETİMİ (GİZLİLİK KORUMALI & İSİM DOĞRULAMALI ONAY/YETKİ) ---
 @app.get("/api/users")
 def list_users(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    # Personeller kullanıcıların telefon, fotoğraf ve hesap listesini GÖREMEZ!
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Kullanıcı iletişim ve fotoğraf bilgilerini yalnızca Yetkili ve Admin görebilir!")
 
-    users = db.query(models.User).order_by(models.User.id.desc()).all()
+    users = (
+        db.query(models.User)
+        .filter(models.User.tenant_id == current_user["tenant_id"])
+        .order_by(models.User.id.desc())
+        .all()
+    )
     return [
         {
-            "id": u.id, "username": u.username, "email": u.email, "phone": u.phone,
-            "full_name": u.full_name, "role": u.role, "unit": u.unit, "title": u.title,
-            "photo": u.photo, "is_active": u.is_active, "approval_status": u.approval_status,
-            "approved_by": u.approved_by, "created_at": u.created_at
+            "id": u.id,
+            "username": u.username,
+            "email": u.email or "",
+            "phone": u.phone,
+            "full_name": u.full_name,
+            "role": u.role,
+            "unit": u.unit,
+            "title": u.title,
+            "photo": u.photo,
+            "is_active": u.is_active,
+            "approval_status": u.approval_status,
+            "approved_by": u.approved_by,
+            "created_at": u.created_at,
         }
         for u in users
     ]
+
 
 @app.post("/api/users/{user_id}/approve-or-role")
 def approve_or_change_role(
     user_id: int,
     data: UserApprovalAction,
     current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Yetki verme ve onaylama işlemi sadece Admin ve Yetkililere açıktır!")
 
-    target = db.query(models.User).filter(models.User.id == user_id).first()
+    tenant_id = current_user["tenant_id"]
+    target = db.query(models.User).filter(
+        models.User.id == user_id,
+        models.User.tenant_id == tenant_id,
+    ).first()
     if not target:
         raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı!")
 
-    # GÜVENLİK KURALI: Kişinin tam adını yazmadan onaylama veya yetki değişimi yapılamaz!
     if normalize_name(data.confirm_full_name) != normalize_name(target.full_name):
         raise HTTPException(
             status_code=400,
-            detail=f"Güvenlik doğrulaması başarısız! İşlemi onaylamak için '{target.full_name}' adını eksiksiz yazmalısınız."
+            detail=f"Güvenlik doğrulaması başarısız! İşlemi onaylamak için '{target.full_name}' adını eksiksiz yazmalısınız.",
         )
 
     if data.target_role == "admin" and current_user["role"] != "admin":
@@ -380,7 +468,7 @@ def approve_or_change_role(
         target.is_active = False
         target.approval_status = "Rejected"
         db.commit()
-        save_audit(db, current_user["full_name"], "KULLANICI_REDDEDİLDİ", f"{target.full_name} başvurusu reddedildi.")
+        save_audit(db, tenant_id, current_user["full_name"], "KULLANICI_REDDEDİLDİ", f"{target.full_name} başvurusu reddedildi.")
         return {"message": f"{target.full_name} başvurusu reddedildi."}
 
     target.role = data.target_role
@@ -390,28 +478,44 @@ def approve_or_change_role(
     db.commit()
 
     save_audit(
-        db, current_user["full_name"], "KULLANICI_ONAY_YETKİ",
-        f"{target.full_name} isim doğrulamasıyla onaylandı. Yeni Yetki: {data.target_role.upper()}"
+        db,
+        tenant_id,
+        current_user["full_name"],
+        "KULLANICI_ONAY_YETKİ",
+        f"{target.full_name} isim doğrulamasıyla onaylandı. Yeni Yetki: {data.target_role.upper()}",
     )
     return {"message": f"{target.full_name} onaylandı ve yetkisi '{data.target_role.upper()}' olarak tanımlandı."}
+
 
 @app.post("/api/users/create-direct")
 def create_user_direct(
     payload: Dict[str, Any],
     current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Yetkiniz yok!")
 
+    tenant_id = current_user["tenant_id"]
     full_name = str(payload.get("full_name", "")).strip()
     confirm_name = str(payload.get("confirm_full_name", "")).strip()
     if not full_name or normalize_name(full_name) != normalize_name(confirm_name):
         raise HTTPException(status_code=400, detail="Güvenlik için personelin Ad Soyad bilgisini doğrulama kutusuna birebir aynı yazmalısınız!")
 
     uname = str(payload.get("username", "")).strip().lower()
-    if not uname or db.query(models.User).filter(models.User.username == uname).first():
-        raise HTTPException(status_code=400, detail="Kullanıcı adı boş veya zaten kayıtlı!")
+    existing_user = db.query(models.User).filter(
+        models.User.tenant_id == tenant_id,
+        models.User.username == uname,
+    ).first()
+    if not uname or existing_user:
+        raise HTTPException(status_code=400, detail="Kullanıcı adı boş veya bu kurumda zaten kayıtlı!")
+
+    email = str(payload.get("email", "")).strip().lower() or None
+    if email and db.query(models.User).filter(
+        models.User.tenant_id == tenant_id,
+        models.User.email == email,
+    ).first():
+        raise HTTPException(status_code=400, detail="Bu e-posta adresi bu kurumda zaten kayıtlı!")
 
     role = str(payload.get("role", "personel"))
     if role == "admin" and current_user["role"] != "admin":
@@ -422,8 +526,9 @@ def create_user_direct(
         raise HTTPException(status_code=400, detail="Şifre en az 4 karakter olmalıdır!")
 
     u = models.User(
+        tenant_id=tenant_id,
         username=uname,
-        email=str(payload.get("email", "")).strip().lower(),
+        email=email,
         phone=str(payload.get("phone", "")).strip(),
         password_hash=hash_password(password),
         full_name=full_name,
@@ -434,28 +539,28 @@ def create_user_direct(
         is_active=True,
         approval_status="Approved",
         approved_by=current_user["full_name"],
-        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
     db.add(u)
     db.commit()
-    save_audit(db, current_user["full_name"], "DOĞRUDAN_HESAP_AÇILDI", f"{full_name} ({role}) hesabı oluşturuldu.")
+    save_audit(db, tenant_id, current_user["full_name"], "DOĞRUDAN_HESAP_AÇILDI", f"{full_name} ({role}) hesabı oluşturuldu.")
     return {"message": f"{full_name} hesabı aktif olarak oluşturuldu."}
 
+
 # --- 3. ARAÇLAR, PERSONEL ZİMMETLİ DÜZENLEME & GÜNLÜK KM HESAPLAMA ---
-def vehicle_to_dict(v: models.Vehicle) -> Dict[str, any]:
+def vehicle_to_dict(v: models.Vehicle) -> Dict[str, Any]:
     res = {"id": v.id}
-    for k in VEHİCLE_KEYS:
+    for k in VEHICLE_KEYS:
         res[k] = getattr(v, k, "") or ""
-        return res
+    return res
+
 
 @app.get("/api/vehicles")
-def get_hericles(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_vehicles(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
     rows = service.list_vehicles()
-    return[vehicle_to_dict(r) for r in rows]
+    return [vehicle_to_dict(r) for r in rows]
 
-
-Python
 
 @app.get("/api/daily-km")
 def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -463,19 +568,28 @@ def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Sessio
     rows = service.list_daily_km_logs(limit=500)
     return [
         {
-            "id": r.id, "plate": r.plate, "date_str": r.date_str,
-            "first_km": r.first_km, "last_km": r.last_km, "daily_km_diff": r.daily_km_diff,
-            "first_edit_time": r.first_edit_time, "last_edit_time": r.last_edit_time,
-            "first_editor": r.first_editor, "last_editor": r.last_editor, "edit_count": r.edit_count
+            "id": r.id,
+            "plate": r.plate,
+            "date_str": r.date_str,
+            "first_km": r.first_km,
+            "last_km": r.last_km,
+            "daily_km_diff": r.daily_km_diff,
+            "first_edit_time": r.first_edit_time,
+            "last_edit_time": r.last_edit_time,
+            "first_editor": r.first_editor,
+            "last_editor": r.last_editor,
+            "edit_count": r.edit_count,
         }
         for r in rows
     ]
+
 
 @app.post("/api/vehicles/save")
 def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     vid = payload.get("id")
     role = current_user["role"]
-    service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
+    tenant_id = current_user["tenant_id"]
+    service = VehicleService(db=db, tenant_id=tenant_id)
 
     # EĞER PERSONEL İSE: Sadece kendi sorumlu olduğu aracı ve sadece kısıtlı saha alanlarını düzenleyebilir!
     if role == "personel":
@@ -484,7 +598,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         target = service.get_vehicle_by_id(vid)
         if not target:
             raise HTTPException(status_code=404, detail="Araç bulunamadı!")
-          
+
         is_responsible = (
             normalize_name(target.responsible) == normalize_name(current_user["full_name"])
             or normalize_name(target.responsible) == normalize_name(current_user["username"])
@@ -506,16 +620,20 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         new_km = float(target.km or 0)
         db.commit()
         if new_km > 0:
-            record_daily_km_movement(db, target.plate, new_km, current_user["full_name"], baseline_km=old_km)
+            record_daily_km_movement(db, tenant_id, target.plate, new_km, current_user["full_name"], baseline_km=old_km)
 
         change_summary = ", ".join(changes) if changes else "Saha kontrol güncellemesi"
         push_notification(
-            db, current_user["full_name"], role, "ARAÇ_DÜZENLEME",
+            db,
+            tenant_id,
+            current_user["full_name"],
+            role,
+            "ARAÇ_DÜZENLEME",
             f"Personel Araç Güncellemesi: {target.plate}",
             f"{current_user['full_name']} sorumlu olduğu {target.plate} aracında güncelleme yaptı: {change_summary}",
-            target.plate
+            target.plate,
         )
-        save_audit(db, current_user["full_name"], "PERSONEL_ARAÇ_GÜNCELLEME", f"{target.plate} -> {change_summary}")
+        save_audit(db, tenant_id, current_user["full_name"], "PERSONEL_ARAÇ_GÜNCELLEME", f"{target.plate} -> {change_summary}")
         return {"message": "Sorumlu olduğunuz araç bilgileri güncellendi ve yetkililere bildirim iletildi.", "vehicle": vehicle_to_dict(target)}
 
     # ADMİN VEYA YETKİLİ İSE TAM KAYIT / GÜNCELLEME
@@ -524,7 +642,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
     if not p_norm:
         raise HTTPException(status_code=400, detail="Plaka alanı zorunludur!")
 
-    duplicate = db.query(models.Vehicle).filter(models.Vehicle.plate_norm == p_norm).first()
+    duplicate = service.get_vehicle_by_plate(p_norm)
     if duplicate and (not vid or duplicate.id != vid):
         raise HTTPException(status_code=400, detail=f"'{format_display_plate(raw_plate)}' plakası zaten kayıtlı!")
 
@@ -536,7 +654,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
     new_hash = compute_dict_hash(clean_data)
 
     if vid:
-        target = db.query(models.Vehicle).filter(models.Vehicle.id == vid).first()
+        target = service.get_vehicle_by_id(vid)
         if not target:
             raise HTTPException(status_code=404, detail="Araç bulunamadı!")
         old_km = float(target.km or 0)
@@ -548,35 +666,47 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
 
         new_km = float(clean_data.get("km") or 0)
         if new_km > 0:
-            record_daily_km_movement(db, clean_data["plate"], new_km, current_user["full_name"], baseline_km=old_km)
+            record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=old_km)
 
         push_notification(
-            db, current_user["full_name"], role, "KM_GÜNCELLEME",
+            db,
+            tenant_id,
+            current_user["full_name"],
+            role,
+            "KM_GÜNCELLEME",
             f"{clean_data['plate']} Araç Kartı Güncellendi",
             f"Güncel KM: {clean_data['km']} | Durum: {clean_data['status']}",
-            clean_data["plate"]
+            clean_data["plate"],
         )
-        save_audit(db, current_user["full_name"], "ARAÇ_GÜNCELLENDİ", f"{clean_data['plate']} güncellendi.")
+        save_audit(db, tenant_id, current_user["full_name"], "ARAÇ_GÜNCELLENDİ", f"{clean_data['plate']} güncellendi.")
         return {"message": "Araç güncellendi.", "vehicle": vehicle_to_dict(target)}
     else:
-        new_v = models.Vehicle(**clean_data, plate_norm=p_norm, data_hash=new_hash)
+        new_v = models.Vehicle(
+            **clean_data,
+            plate_norm=p_norm,
+            data_hash=new_hash,
+            tenant_id=tenant_id,
+        )
         db.add(new_v)
         db.commit()
         db.refresh(new_v)
         new_km = float(clean_data.get("km") or 0)
         if new_km > 0:
-            record_daily_km_movement(db, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km)
-        save_audit(db, current_user["full_name"], "ARAÇ_EKLENDİ", f"{clean_data['plate']} eklendi.")
+            record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km)
+        save_audit(db, tenant_id, current_user["full_name"], "ARAÇ_EKLENDİ", f"{clean_data['plate']} eklendi.")
         return {"message": "Yeni araç eklendi.", "vehicle": vehicle_to_dict(new_v)}
+
 
 @app.post("/api/vehicles/bulk-upsert")
 def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Toplu yükleme yetkiniz yok!")
 
+    tenant_id = current_user["tenant_id"]
     added, updated, skipped = 0, 0, 0
     seen = set()
 
+    service = VehicleService(db=db, tenant_id=tenant_id)
     for row in data.rows:
         raw_plate = row.get("plate", "")
         p_norm = normalize_plate(raw_plate)
@@ -589,7 +719,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
         clean_data["plate"] = format_display_plate(raw_plate)
         row_hash = compute_dict_hash(clean_data)
 
-        existing = db.query(models.Vehicle).filter(models.Vehicle.plate_norm == p_norm).first()
+        existing = service.get_vehicle_by_plate(p_norm)
         if existing:
             if existing.data_hash == row_hash:
                 skipped += 1
@@ -601,23 +731,33 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
             existing.data_hash = compute_dict_hash({k: getattr(existing, k, "") for k in VEHICLE_KEYS})
             new_km = float(existing.km or 0)
             if new_km > 0:
-                record_daily_km_movement(db, existing.plate, new_km, current_user["full_name"], baseline_km=old_km)
+                record_daily_km_movement(db, tenant_id, existing.plate, new_km, current_user["full_name"], baseline_km=old_km)
             updated += 1
         else:
-            new_v = models.Vehicle(**clean_data, plate_norm=p_norm, data_hash=row_hash)
+            new_v = models.Vehicle(
+                **clean_data,
+                tenant_id=tenant_id,
+                plate_norm=p_norm,
+                data_hash=row_hash,
+            )
             db.add(new_v)
             new_km = float(clean_data.get("km") or 0)
             if new_km > 0:
-                record_daily_km_movement(db, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km)
+                record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km)
             added += 1
 
     db.commit()
     push_notification(
-        db, current_user["full_name"], current_user["role"], "TOPLU_AKTARIM",
+        db,
+        tenant_id,
+        current_user["full_name"],
+        current_user["role"],
+        "TOPLU_AKTARIM",
         f"Toplu Araç Excel Aktarımı ({added} Yeni, {updated} Güncel)",
-        f"Mükerrer olduğu için iptal edilen kayıt: {skipped}"
+        f"Mükerrer olduğu için iptal edilen kayıt: {skipped}",
     )
     return {"added": added, "updated": updated, "skipped": skipped}
+
 
 @app.delete("/api/vehicles/{vehicle_id}")
 def delete_vehicle(
@@ -625,27 +765,34 @@ def delete_vehicle(
     confirm_plate: str = "",
     reason: str = "",
     current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Araç silme yetkiniz yok!")
-    v = db.query(models.Vehicle).filter(models.Vehicle.id == vehicle_id).first()
+
+    tenant_id = current_user["tenant_id"]
+    service = VehicleService(db=db, tenant_id=tenant_id)
+    v = service.get_vehicle_by_id(vehicle_id)
     if not v:
         raise HTTPException(status_code=404, detail="Araç bulunamadı!")
     if normalize_plate(confirm_plate) != v.plate_norm:
-        raise HTTPException(status_code=400, detail=f"Silmek için '{v.plate}' plakasını eksiksiz girmelisiniz!")
+        raise HTTPException(status_code=400, detail=f"Silmek için '{v.plate}' plakasını doğru yazmalısınız!")
 
     plate = v.plate
-    db.query(models.ModuleRecord).filter(models.ModuleRecord.plate == plate).delete()
-    db.delete(v)
-    db.commit()
-    save_audit(db, current_user["full_name"], "ARAÇ_SİLİNDİ", f"{plate} silindi. Gerekçe: {reason}")
+    db.query(models.ModuleRecord).filter(
+        models.ModuleRecord.plate == plate,
+        models.ModuleRecord.tenant_id == tenant_id,
+    ).delete()
+    service.delete_vehicle(vehicle_id)
+    save_audit(db, tenant_id, current_user["full_name"], "ARAÇ_SİLİNDİ", f"{plate} silindi. Gerekçe: {reason}")
     return {"message": f"{plate} kalıcı olarak silindi."}
+
 
 # --- 4. OPERASYONEL MODÜLLER (ARIZA, YAKIT, MUAYENE, KAZA VB.) ---
 @app.get("/api/modules")
 def get_all_module_records(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.ModuleRecord).order_by(models.ModuleRecord.id.desc()).all()
+    module_service = ModuleService(db=db, tenant_id=current_user["tenant_id"])
+    rows = module_service.list_records()
     grouped: Dict[str, List[Dict[str, Any]]] = {
         "faults": [], "maintenance": [], "tires_battery": [], "insurance": [],
         "inspection": [], "accidents": [], "assignments": [], "usage": [], "fuel": [], "purchases": []
@@ -658,38 +805,45 @@ def get_all_module_records(current_user: dict = Depends(get_current_user), db: S
         grouped.setdefault(r.module_key, []).append(item)
     return grouped
 
+
 @app.post("/api/modules/create")
 def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    tenant_id = current_user["tenant_id"]
     r_hash = compute_dict_hash({"mod": data.module_key, **data.record}, ignore_keys=["id"])
-    if db.query(models.ModuleRecord).filter(models.ModuleRecord.row_hash == r_hash).first():
+    if db.query(models.ModuleRecord).filter(
+        models.ModuleRecord.tenant_id == tenant_id,
+        models.ModuleRecord.row_hash == r_hash,
+    ).first():
         raise HTTPException(status_code=400, detail="Bu kayıt birebir aynı bilgilerle zaten girilmiş! Çift kayıt engellendi.")
 
     plate = format_display_plate(data.record.get("Plaka", ""))
     new_rec = models.ModuleRecord(
+        tenant_id=tenant_id,
         module_key=data.module_key,
         plate=plate,
         payload_json=json.dumps(data.record, ensure_ascii=False),
         row_hash=r_hash,
         created_by=current_user["full_name"],
-        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
     db.add(new_rec)
 
     # Arıza, Yakıt, Muayene veya Kullanım girildiğinde KM ve Durum Senkronizasyonu
     if plate:
-        v = db.query(models.Vehicle).filter(models.Vehicle.plate_norm == normalize_plate(plate)).first()
+        vehicle_service = VehicleService(db=db, tenant_id=tenant_id)
+        v = vehicle_service.get_vehicle_by_plate(normalize_plate(plate))
         if v:
             old_km = float(v.km or 0)
             candidates = [
                 data.record.get("İlk KM"), data.record.get("Son KM"),
                 data.record.get("Arıza KM"), data.record.get("Çözüm KM"),
-                data.record.get("Başlangıç KM"), data.record.get("Bitiş KM"), data.record.get("KM")
+                data.record.get("Başlangıç KM"), data.record.get("Bitiş KM"), data.record.get("KM"),
             ]
             for c_val in candidates:
                 try:
                     num = float(c_val or 0)
                     if num > 0:
-                        record_daily_km_movement(db, v.plate, num, current_user["full_name"], baseline_km=old_km)
+                        record_daily_km_movement(db, tenant_id, v.plate, num, current_user["full_name"], baseline_km=old_km)
                         if num > float(v.km or 0):
                             v.km = str(int(num))
                 except ValueError:
@@ -711,18 +865,27 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
     db.commit()
 
     push_notification(
-        db, current_user["full_name"], current_user["role"], data.module_key.upper(),
+        db,
+        tenant_id,
+        current_user["full_name"],
+        current_user["role"],
+        data.module_key.upper(),
         f"Yeni {data.module_key.upper()} Kaydı: {plate or 'Genel'}",
         f"{current_user['full_name']} tarafından {plate or 'sisteme'} yeni kayıt eklendi.",
-        plate
+        plate,
     )
     return {"message": "Kayıt başarıyla eklendi ve bildirim oluşturuldu."}
 
+
 @app.post("/api/modules/bulk-import")
 def bulk_import_module(data: BulkModuleRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    tenant_id = current_user["tenant_id"]
     existing_hashes = {
-        r[0] for r in db.query(models.ModuleRecord.row_hash)
-        .filter(models.ModuleRecord.module_key == data.module_key).all()
+        r[0]
+        for r in db.query(models.ModuleRecord.row_hash).filter(
+            models.ModuleRecord.tenant_id == tenant_id,
+            models.ModuleRecord.module_key == data.module_key,
+        ).all()
     }
     added, skipped = 0, 0
     batch = []
@@ -734,54 +897,80 @@ def bulk_import_module(data: BulkModuleRequest, current_user: dict = Depends(get
             continue
         existing_hashes.add(r_hash)
         plate = format_display_plate(row.get("Plaka", ""))
-        batch.append(models.ModuleRecord(
-            module_key=data.module_key,
-            plate=plate,
-            payload_json=json.dumps(row, ensure_ascii=False),
-            row_hash=r_hash,
-            created_by=current_user["full_name"],
-            created_at=now_s
-        ))
+        batch.append(
+            models.ModuleRecord(
+                tenant_id=tenant_id,
+                module_key=data.module_key,
+                plate=plate,
+                payload_json=json.dumps(row, ensure_ascii=False),
+                row_hash=r_hash,
+                created_by=current_user["full_name"],
+                created_at=now_s,
+            )
+        )
         added += 1
     if batch:
         db.bulk_save_objects(batch)
         db.commit()
     push_notification(
-        db, current_user["full_name"], current_user["role"], f"{data.module_key.upper()}_EXCEL",
+        db,
+        tenant_id,
+        current_user["full_name"],
+        current_user["role"],
+        f"{data.module_key.upper()}_EXCEL",
         f"Toplu Excel Aktarımı ({data.module_key.upper()}): +{added} Kayıt",
-        f"Mükerrer olduğu için iptal edilen satır: {skipped}"
+        f"Mükerrer olduğu için iptal edilen satır: {skipped}",
     )
     return {"added": added, "skipped": skipped}
+
 
 @app.delete("/api/modules/{record_id}")
 def delete_module_record(record_id: int, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Silme yetkiniz yok!")
-    rec = db.query(models.ModuleRecord).filter(models.ModuleRecord.id == record_id).first()
-    if rec:
-        db.delete(rec)
-        db.commit()
+    module_service = ModuleService(db=db, tenant_id=current_user["tenant_id"])
+    deleted = module_service.delete_record(record_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Kayıt bulunamadı!")
     return {"message": "Silindi."}
+
 
 # --- 5. OKUNDU / OKUNMADI TİKLİ BİLDİRİM MERKEZİ ENDPOINTLERİ ---
 @app.get("/api/notifications")
 def get_notifications(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.query(models.NotificationLog).order_by(models.NotificationLog.id.desc()).limit(200).all()
+    rows = (
+        db.query(models.NotificationLog)
+        .filter(models.NotificationLog.tenant_id == current_user["tenant_id"])
+        .order_by(models.NotificationLog.id.desc())
+        .limit(200)
+        .all()
+    )
     return [
         {
-            "id": r.id, "timestamp": r.timestamp, "actor_user": r.actor_user,
-            "actor_role": r.actor_role, "category": r.category, "plate": r.plate,
-            "title": r.title, "details": r.details, "is_read": r.is_read,
-            "read_by": r.read_by, "read_at": r.read_at
+            "id": r.id,
+            "timestamp": r.timestamp,
+            "actor_user": r.actor_user,
+            "actor_role": r.actor_role,
+            "category": r.category,
+            "plate": r.plate,
+            "title": r.title,
+            "details": r.details,
+            "is_read": r.is_read,
+            "read_by": r.read_by,
+            "read_at": r.read_at,
         }
         for r in rows
     ]
+
 
 @app.post("/api/notifications/{notif_id}/toggle-read")
 def toggle_notification_read(notif_id: int, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Bildirimleri okundu işaretleme yetkisi Yetkili ve Adminlere aittir!")
-    n = db.query(models.NotificationLog).filter(models.NotificationLog.id == notif_id).first()
+    n = db.query(models.NotificationLog).filter(
+        models.NotificationLog.id == notif_id,
+        models.NotificationLog.tenant_id == current_user["tenant_id"],
+    ).first()
     if not n:
         raise HTTPException(status_code=404, detail="Bildirim bulunamadı!")
     n.is_read = not n.is_read
@@ -790,30 +979,40 @@ def toggle_notification_read(notif_id: int, current_user: dict = Depends(get_cur
     db.commit()
     return {"is_read": n.is_read, "read_by": n.read_by}
 
+
 @app.post("/api/notifications/mark-all-read")
 def mark_all_notifications_read(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user["role"] not in ("admin", "yetkili"):
         raise HTTPException(status_code=403, detail="Yetkiniz yok!")
     now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    db.query(models.NotificationLog).filter(models.NotificationLog.is_read == False).update(
-        {"is_read": True, "read_by": current_user["full_name"], "read_at": now_s}
-    )
+    db.query(models.NotificationLog).filter(
+        models.NotificationLog.tenant_id == current_user["tenant_id"],
+        models.NotificationLog.is_read == False,
+    ).update({"is_read": True, "read_by": current_user["full_name"], "read_at": now_s})
     db.commit()
     return {"message": "Tüm bildirimler okundu olarak işaretlendi."}
+
 
 @app.get("/api/logs/audit")
 def get_audit_logs(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Denetim izini yalnızca Admin görebilir!")
-    return db.query(models.AuditLog).order_by(models.AuditLog.id.desc()).limit(250).all()
+    return (
+        db.query(models.AuditLog)
+        .filter(models.AuditLog.tenant_id == current_user["tenant_id"])
+        .order_by(models.AuditLog.id.desc())
+        .limit(250)
+        .all()
+    )
+
 
 @app.post("/api/admin/backup-database")
-def create_database_backup(current_user: dict = Depends(get_current_user)):
+def create_database_backup(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Bu işlem sadece admin yetkisine sahip kullanıcılar içindir!")
     try:
         target = backup_database(BACKUP_DIR)
-        save_audit(db=SessionLocal(), user=current_user["full_name"], action="VERİTABANI_YEDEĞİ", details=str(target))
+        save_audit(db, current_user["tenant_id"], current_user["full_name"], "VERİTABANI_YEDEĞİ", str(target))
         return {"message": "Veritabanı yedeği oluşturuldu.", "file": str(target)}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Yedek alınamadı: {exc}")

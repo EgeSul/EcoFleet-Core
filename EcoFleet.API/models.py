@@ -1,9 +1,13 @@
 from sqlalchemy import Column, Integer, String, Boolean, Text, Float, ForeignKey
 from database import Base
 
+from sqlalchemy import Column, Integer, String, Boolean, Text, ForeignKey, UniqueConstraint
+
+
 # 1. KULLANICI HESAPLARI VE ONAY SİSTEMİ
 class User(Base):
     __tablename__ = "users"
+    __table_args__=(UniqueConstraint("tenant_id","plate_norm",name="uq_vehicle_tenant_plate_norm"),)
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
@@ -21,14 +25,17 @@ class User(Base):
     approved_by = Column(String, default="")
     created_at = Column(String)
 
-# 2. MUSKİ 52 ALANLI ARAÇ ENVANTER TABLOSU
+# 2. MUSKİ 53 ALANLI ARAÇ ENVANTER TABLOSU
 class Vehicle(Base):
     __tablename__ = "vehicles"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "plate_norm", name = "uq_vehicle_tenant_plate_norm"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    plate = Column(String, unique=True, index=True, nullable=False)
-    plate_norm = Column(String, unique=True, index=True, nullable=False)
+    plate = Column(String, index=True, nullable=False)
+    plate_norm = Column(String, index=True, nullable=False)
     code = Column(String, default="")
     ownership = Column(String, default="Resmî")
     unit = Column(String, default="")
@@ -104,6 +111,7 @@ class DailyKmLog(Base):
 # 4. OPERASYONEL MODÜLLER (ARIZA, BAKIM, YAKIT, MUAYENE, KAZA VB.)
 class ModuleRecord(Base):
     __tablename__ = "module_records"
+    __table_args__ = UniqueConstraint("tenant_id","module_key","data_hash",name="uq_module_tenant_key_hash"),
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
