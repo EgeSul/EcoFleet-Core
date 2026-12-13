@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, Text, Float
+from sqlalchemy import Column, Integer, String, Boolean, Text, Float, ForeignKey
 from database import Base
 
 # 1. KULLANICI HESAPLARI VE ONAY SİSTEMİ
@@ -6,6 +6,7 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     username = Column(String, unique=True, index=True, nullable=False)
     email = Column(String, unique=True, index=True, default="")
     phone = Column(String, index=True, default="")
@@ -20,12 +21,12 @@ class User(Base):
     approved_by = Column(String, default="")
     created_at = Column(String)
 
-
 # 2. MUSKİ 52 ALANLI ARAÇ ENVANTER TABLOSU
 class Vehicle(Base):
     __tablename__ = "vehicles"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     plate = Column(String, unique=True, index=True, nullable=False)
     plate_norm = Column(String, unique=True, index=True, nullable=False)
     code = Column(String, default="")
@@ -87,6 +88,7 @@ class DailyKmLog(Base):
     __tablename__ = "daily_km_logs"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     plate = Column(String, index=True, nullable=False)
     date_str = Column(String, index=True, nullable=False)  # YYYY-MM-DD
     first_km = Column(Float, default=0)
@@ -104,6 +106,7 @@ class ModuleRecord(Base):
     __tablename__ = "module_records"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     module_key = Column(String, index=True, nullable=False)
     plate = Column(String, index=True, default="")
     payload_json = Column(Text, nullable=False)
@@ -137,6 +140,7 @@ class NotificationLog(Base):
     __tablename__ = "notifications"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     timestamp = Column(String)
     actor_user = Column(String)
     actor_role = Column(String)
@@ -154,6 +158,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     timestamp = Column(String)
     user = Column(String)
     action = Column(String)

@@ -6,9 +6,9 @@ import models
 
 class VehicleService:
     def __init__(self,db:Session, tenant_id):
-        if not tenant id:
+        if not tenant_id:
             raise  ValueError("Tenant ID zorunludur")
-    self.db = get_db
+    self.db = get_db()
     self.tenant_id = tenant_id
 
     def list_vehicles(self):
@@ -18,7 +18,7 @@ class VehicleService:
             .order_by(models.Vehicle.id.desc())
             .all()
         )
-    def get_vahicle_by_id(self, vehicle_id : int):
+    def get_vehicle_by_id(self, vehicle_id : int):
         return(
             self.db.query(models.Vehicle)
             .filter(
@@ -35,4 +35,37 @@ class VehicleService:
             .order_by(models.DailyKmLog.id.desc())
             .limit(limit)
             .all()
+        )
+    def create_vehicle(self, plate:str, plate_norm : str, fields: dict):
+        vehicle = models.Vehicle(
+            tenant_id = self.tenant_id,
+            plate = plate,
+            plate_norm = plate_norm
+        )
+        for key, value in fields.items():
+            if key not in ("id", "tenant_id", "plate", "plate_norm") and hasattr(vehicle, key):
+                 setattr(vehicle, key, value)
+
+        self.db.add(vehicle)
+        self.db.commit()
+        self.db.refresh(vehicle)
+        return vehicle
+
+    def delete_vehicle(self, vehicle_id: int ) -> bool:
+        vehicle = self.get_vehicle_by_id(vehicle_id)
+        if not vehicle:
+            return False
+
+        self.db.delete(vehicle)
+        self.db.commit()
+        return True
+    
+    def get_vehicle_by_plate(self, plate_norm: str):
+        return(
+            self.db.query(models.Vehicle)
+            .filter(
+                models.Vehicle.plate_norm ==  plate_norm,
+                models.Vehicle.tenant_id == self.tenant_id
+            )
+            .first()
         )
