@@ -7,7 +7,9 @@ import models
 from database import get_db
 from services.vehicle_service import VehicleService
 from core.scope import TenantScope
-from core.deps import get_current_user
+from core.permissions import (
+    DAILY_KM_READ, VEHICLE_CREATE, VEHICLE_DELETE, VEHICLE_READ, VEHICLE_UPDATE, VEHICLE_UPDATE_OWN_FIELDS, ensure_permission, has_permission, require_any_permission, require_permission,
+)
 from core.helpers import (
     PERSONNEL_ALLOWED_VEHICLE_KEYS, VEHICLE_KEYS, VEHICLE_NUMERIC_FIELDS, compute_dict_hash,
     format_display_plate, normalize_name, normalize_plate, normalize_vehicle_numbers,
@@ -28,14 +30,14 @@ def vehicle_to_dict(v: models.Vehicle) -> Dict[str, Any]:
 
 
 @router.get("/api/vehicles")
-def get_vehicles(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_vehicles(current_user: dict = Depends(require_permission(VEHICLE_READ)), db: Session = Depends(get_db)):
     service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
     rows = service.list_vehicles()
     return [vehicle_to_dict(r) for r in rows]
 
 
 @router.get("/api/daily-km")
-def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_daily_km_logs(current_user: dict = Depends(require_permission(DAILY_KM_READ)), db: Session = Depends(get_db)):
     service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
     rows = service.list_daily_km_logs(limit=500)
     return [
@@ -57,14 +59,14 @@ def get_daily_km_logs(current_user: dict = Depends(get_current_user), db: Sessio
 
 
 @router.post("/api/vehicles/save")
-def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(require_any_permission([VEHICLE_CREATE, VEHICLE_UPDATE, VEHICLE_UPDATE_OWN_FIELDS])), db: Session = Depends(get_db)):
     vid = payload.get("id")
     role = current_user["role"]
     tenant_id = current_user["tenant_id"]
     service = VehicleService(db=db, tenant_id=tenant_id)
 
     # EĞER PERSONEL İSE: Sadece kendi sorumlu olduğu aracı ve sadece kısıtlı saha alanlarını düzenleyebilir!
-    if role == "personel":
+    if not has_permission(role, VEHICLE_UPDATE):
         if not vid:
             raise HTTPException(status_code=403, detail="Personel yeni araç kartı açamaz, yalnızca sorumlu olduğu aracı güncelleyebilir!")
         target = service.get_vehicle_by_id(vid)
@@ -127,6 +129,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         raise HTTPException(status_code=400, detail=f"'{format_display_plate(raw_plate)}' plakası zaten kayıtlı!")
 
     if not vid:
+        ensure_permission(current_user, VEHICLE_CREATE)
         enforce_vehicle_quota(db, tenant_id, 1)
 
     clean_data = {k: str(payload.get(k, "") or "").strip() for k in VEHICLE_KEYS}
@@ -179,9 +182,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
 
 
 @router.post("/api/vehicles/bulk-upsert")
-def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Toplu yükleme yetkiniz yok!")
+def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends(require_permission(VEHICLE_UPDATE)), db: Session = Depends(get_db)):
 
     tenant_id = current_user["tenant_id"]
     added, updated, skipped = 0, 0, 0
@@ -260,12 +261,10 @@ def delete_vehicle(
     vehicle_id: int,
     confirm_plate: str = "",
     reason: str = "",
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_permission(VEHICLE_DELETE)),
     db: Session = Depends(get_db),
 ):
     scope = TenantScope(db, current_user["tenant_id"])
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Araç silme yetkiniz yok!")
 
     tenant_id = current_user["tenant_id"]
     service = VehicleService(db=db, tenant_id=tenant_id)

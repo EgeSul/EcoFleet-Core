@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 import models
 from database import get_db
 from core.scope import TenantScope
-from core.deps import get_current_user
+from core.permissions import (
+    USER_APPROVE, USER_ASSIGN_ADMIN, USER_CREATE_DIRECT, USER_INVITE, USER_MANAGE_STATUS, USER_READ, has_permission, require_permission,
+)
 from core.helpers import (
     ALLOWED_ROLES, enforce_user_seat, normalize_name, revoke_user_sessions, save_audit,
 )
@@ -20,10 +22,8 @@ router = APIRouter()
 
 # --- 2. KULLANICI YÖNETİMİ (GİZLİLİK KORUMALI & İSİM DOĞRULAMALI ONAY/YETKİ) ---
 @router.get("/api/users")
-def list_users(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def list_users(current_user: dict = Depends(require_permission(USER_READ)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Kullanıcı iletişim ve fotoğraf bilgilerini yalnızca Yetkili ve Admin görebilir!")
 
     users = (
         scope.query(models.User)
@@ -55,12 +55,10 @@ def list_users(current_user: dict = Depends(get_current_user), db: Session = Dep
 def approve_or_change_role(
     user_id: int,
     data: UserApprovalAction,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_permission(USER_APPROVE)),
     db: Session = Depends(get_db),
 ):
     scope = TenantScope(db, current_user["tenant_id"])
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Yetki verme ve onaylama işlemi sadece Admin ve Yetkililere açıktır!")
 
     tenant_id = current_user["tenant_id"]
     target = scope.query(models.User).filter(
@@ -76,11 +74,11 @@ def approve_or_change_role(
             detail=f"Güvenlik doğrulaması başarısız! İşlemi onaylamak için '{target.full_name}' adını eksiksiz yazmalısınız.",
         )
 
-    if data.target_role == "admin" and current_user["role"] != "admin":
+    if data.target_role == "admin" and not has_permission(current_user["role"], USER_ASSIGN_ADMIN):
         raise HTTPException(status_code=403, detail="Admin (Geliştirici) yetkisini yalnızca bir Admin verebilir!")
 
     # Yetkili, mevcut bir admin hesabını pasifleştiremez, reddedemez veya rolünü düşüremez
-    if target.role == "admin" and current_user["role"] != "admin":
+    if target.role == "admin" and not has_permission(current_user["role"], USER_ASSIGN_ADMIN):
         raise HTTPException(status_code=403, detail="Admin hesaplarını yalnızca bir Admin yönetebilir!")
 
     # Kurumda en az bir aktif admin kalmalı (son admin kilitlenmesini önler)
@@ -136,12 +134,10 @@ def approve_or_change_role(
 @router.post("/api/users/create-direct")
 def create_user_direct(
     payload: Dict[str, Any],
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_permission(USER_CREATE_DIRECT)),
     db: Session = Depends(get_db),
 ):
     scope = TenantScope(db, current_user["tenant_id"])
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Yetkiniz yok!")
 
     tenant_id = current_user["tenant_id"]
     full_name = str(payload.get("full_name", "")).strip()
@@ -167,7 +163,7 @@ def create_user_direct(
     role = str(payload.get("role", "personel"))
     if role not in ALLOWED_ROLES:
         raise HTTPException(status_code=400, detail="Geçersiz yetki rolü! (personel, yetkili veya admin olmalıdır)")
-    if role == "admin" and current_user["role"] != "admin":
+    if role == "admin" and not has_permission(current_user["role"], USER_ASSIGN_ADMIN):
         raise HTTPException(status_code=403, detail="Admin hesabını sadece Admin açabilir!")
 
     password = str(payload.get("password", ""))
@@ -210,11 +206,9 @@ def _other_active_admins(scope: TenantScope, target_id: int) -> int:
 def change_user_status(
     user_id: int,
     data: UserStatusAction,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_permission(USER_MANAGE_STATUS)),
     db: Session = Depends(get_db),
 ):
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Kullanıcı durumunu yalnızca Admin ve Yetkili değiştirebilir!")
 
     tenant_id = current_user["tenant_id"]
     scope = TenantScope(db, tenant_id)
@@ -226,7 +220,7 @@ def change_user_status(
             status_code=400,
             detail=f"Güvenlik doğrulaması başarısız! İşlemi onaylamak için '{target.full_name}' adını eksiksiz yazmalısınız.",
         )
-    if target.role == "admin" and current_user["role"] != "admin":
+    if target.role == "admin" and not has_permission(current_user["role"], USER_ASSIGN_ADMIN):
         raise HTTPException(status_code=403, detail="Admin hesaplarını yalnızca bir Admin yönetebilir!")
     if target.id == current_user["id"] and data.action != "reactivate":
         raise HTTPException(status_code=400, detail="Kendi hesabınızı askıya alamaz veya pasifleştiremezsiniz.")
@@ -258,12 +252,10 @@ def change_user_status(
 @router.post("/api/users/invitations")
 def create_invitation(
     data: InvitationCreate,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_permission(USER_INVITE)),
     db: Session = Depends(get_db),
 ):
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Davet yalnızca Admin ve Yetkili tarafından oluşturulabilir!")
-    if data.role == "admin" and current_user["role"] != "admin":
+    if data.role == "admin" and not has_permission(current_user["role"], USER_ASSIGN_ADMIN):
         raise HTTPException(status_code=403, detail="Admin rolünde davet yalnızca bir Admin tarafından oluşturulabilir!")
 
     tenant_id = current_user["tenant_id"]

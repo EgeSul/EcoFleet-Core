@@ -3,10 +3,11 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
-import models
 from database import get_db
 from services.tenant_service import TenantService
-from core.deps import get_current_user
+from core.permissions import (
+    TENANT_READ, require_permission,
+)
 from core.scope import TenantScope
 from core.helpers import save_audit
 from core.schemas import TenantOnboardRequest
@@ -70,7 +71,7 @@ def resolve_tenant_public(slug: str, db: Session = Depends(get_db)):
 
 
 @router.get("/api/tenants/current")
-def get_current_tenant(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_current_tenant(current_user: dict = Depends(require_permission(TENANT_READ)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
     tenant = scope.tenant()
     if not tenant:

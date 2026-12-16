@@ -240,6 +240,8 @@ Kayıt (`POST /api/auth/register`) için kurum kodu zorunludur (`tenant_slug` g�
 
 ## Rol Matrisi
 
+İzin bazında ayrıntılı matris: [docs/YETKI_MATRISI.md](docs/YETKI_MATRISI.md) (koddan üretilir, testle doğrulanır).
+
 | Yetki | Personel | Yetkili | Admin |
 |---|---|---|---|
 | Araç görüntüleme | ✅ | ✅ | ✅ |
