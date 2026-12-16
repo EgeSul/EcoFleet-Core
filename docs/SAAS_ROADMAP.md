@@ -25,6 +25,7 @@ Bu belge, EcoFleet-Core'un tek kurumluk bir ERP prototipinden çok kiracılı (m
 | 9 | `feature/faz-09-yedekleme` | Yedekleme stratejileri | 8 |
 | 10 | `feature/faz-10-production-altyapi` | Production altyapı bileşenleri | 1, 9 |
 | 11 | `feature/faz-11-test-kapsami` | Test kapsamı ve kalite kapıları | Tüm fazlarla paralel, son fazda kapanır |
+| 12 | `feature/faz-12-uretim-postgres` | Demo çıkışı ve PostgreSQL'e geçiş | 8, 9, 10, 11 |
 
 ---
 
@@ -189,6 +190,20 @@ Bu belge, EcoFleet-Core'un tek kurumluk bir ERP prototipinden çok kiracılı (m
 **Kabul kriterleri:** CI'da kapsam kapısı aktif; tüm yetki matrisi hücreleri testle kapsanır; frontend kritik akışları e2e testten geçer.
 
 ---
+
+## Faz 12 — Demo Çıkışı ve PostgreSQL'e Geçiş
+
+**Amaç:** Tüm fazlar tamamlandıktan sonra projenin demo modundan çıkması ve SQLite yerine üretime uygun PostgreSQL'in tek veritabanı motoru olması. Gerekçe: `docs/OGRENME_RAPORU.md` (K7 — iki motor desteğinin bedeli).
+
+- **Tek motor kararı:** Üretim ve test PostgreSQL. SQLite yalnızca karar gereği ya tamamen kaldırılır ya da hızlı birim testlerinde kalır.
+- **Testler PostgreSQL'de:** CI'da PostgreSQL servis konteyneri; tüm test paketi PostgreSQL'de de çalışır.
+- **Migration'lar PostgreSQL'de:** `0001_baseline` ve `0002` ile kısmi indeks, `CHECK` ve bileşik yabancı anahtarlar PostgreSQL'de doğrulanır.
+- **Veri taşıma aracı:** SQLite'tan PostgreSQL'e tablo tablo, yabancı anahtar sırasıyla; satır sayıları ve checksum karşılaştırması; başarısızlıkta geri dönüş.
+- **Demo çıkışı:** `ECOFLEET_SEED_DEMO` ve demo OTP modu kaldırılır; `demo` planı için yeni ad kararlaştırılır; demo verileri temizlenir.
+- **Yedek:** Faz 9'daki `pg_dump` tabanlı tam yedek ve geri yükleme provası PostgreSQL'de çalıştırılır.
+- **Üretim ayarları:** `ECOFLEET_ENV=production` ve `DATABASE_URL` zorunlu; gizli değerler yalnızca ortam değişkenleriyle.
+
+**Kabul kriterleri:** Tüm test paketi PostgreSQL CI'da yeşil; SQLite'tan PostgreSQL'e taşıma sonrası satır sayıları ve checksum'lar eşleşir; demo değişkenleri üretim yapılandırmasında yoktur.
 
 ## Açık Kararlar (Onay Bekleyenler)
 
