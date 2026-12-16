@@ -11,7 +11,8 @@ from core.deps import get_current_user
 from core.helpers import (
     PERSONNEL_ALLOWED_VEHICLE_KEYS, VEHICLE_KEYS, VEHICLE_NUMERIC_FIELDS, compute_dict_hash,
     format_display_plate, normalize_name, normalize_plate, normalize_vehicle_numbers,
-    parse_non_negative_number, push_notification, record_daily_km_movement, save_audit, to_number,
+    enforce_vehicle_quota, parse_non_negative_number, push_notification, record_daily_km_movement,
+    save_audit, to_number,
 )
 from core.schemas import BulkVehiclesRequest
 
@@ -125,6 +126,9 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
     if duplicate and (not vid or duplicate.id != vid):
         raise HTTPException(status_code=400, detail=f"'{format_display_plate(raw_plate)}' plakası zaten kayıtlı!")
 
+    if not vid:
+        enforce_vehicle_quota(db, tenant_id, 1)
+
     clean_data = {k: str(payload.get(k, "") or "").strip() for k in VEHICLE_KEYS}
     normalize_vehicle_numbers(clean_data)
     clean_data["plate"] = format_display_plate(raw_plate)
@@ -184,6 +188,13 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
     seen = set()
 
     service = VehicleService(db=db, tenant_id=tenant_id)
+    existing_plates = {v.plate_norm for v in VehicleService(db=db, tenant_id=tenant_id).list_vehicles()}
+    new_rows = sum(
+        1 for row in data.rows
+        if normalize_plate(row.get("plate", "")) and normalize_plate(row.get("plate", "")) not in existing_plates
+    )
+    enforce_vehicle_quota(db, tenant_id, new_rows)
+
     for index, row in enumerate(data.rows, start=1):
         probe = {k: str(row.get(k, "") or "").strip() for k in VEHICLE_KEYS}
         try:

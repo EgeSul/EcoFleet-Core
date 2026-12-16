@@ -2,7 +2,6 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
-import hmac
 
 import models
 from database import get_db
@@ -11,8 +10,7 @@ from core.deps import get_current_user
 from core.scope import TenantScope
 from core.helpers import save_audit
 from core.schemas import TenantOnboardRequest
-from core.security import hash_password, validate_password_policy
-from core.config import PLATFORM_ADMIN_KEY
+from core.security import hash_password, require_platform_key, validate_password_policy
 
 router = APIRouter()
 
@@ -24,13 +22,8 @@ def onboard_tenant(
     x_platform_key: Optional[str] = Header(None, alias="X-Platform-Key"),
     db: Session = Depends(get_db),
 ):
-    # Kurum açma yalnızca platform yöneticisine aittir. Anahtar tanımlı değilse uç nokta kapalıdır.
-    if not PLATFORM_ADMIN_KEY:
-        raise HTTPException(status_code=404, detail="Bulunamadı.")
-    if not x_platform_key or not hmac.compare_digest(
-        x_platform_key.encode("utf-8"), PLATFORM_ADMIN_KEY.encode("utf-8")
-    ):
-        raise HTTPException(status_code=403, detail="Platform yetkisi gerekli!")
+    # Kurum açma yalnızca platform yöneticisine aittir (anahtar yoksa uç nokta kapalıdır)
+    require_platform_key(x_platform_key)
 
     validate_password_policy(data.admin_password)
     try:

@@ -15,7 +15,7 @@ from database import engine, backup_database
 import models
 from core.config import BACKUP_DIR, BACKUP_INTERVAL_SECONDS
 from core.security import hash_password, verify_password  # noqa: F401 (geriye dönük uyumluluk)
-from routers import admin, auth, modules, notifications, tenants, users, vehicles
+from routers import admin, auth, modules, notifications, platform, tenants, users, vehicles
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -80,5 +80,5 @@ async def integrity_error_handler(request: Request, exc: IntegrityError):
 
 
 # --- ROUTER KAYITLARI (her alan kendi modülünde) ---
-for _router_module in (auth, users, vehicles, modules, notifications, admin, tenants):
+for _router_module in (auth, users, vehicles, modules, notifications, admin, tenants, platform):
     app.include_router(_router_module.router)

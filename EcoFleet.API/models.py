@@ -29,6 +29,7 @@ class Tenant(Base):
     plan = Column(String, nullable=False, default="demo")
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, nullable=True, default=None)
+    archived_at = Column(DateTime, nullable=True, default=None)  # Arşivlenme anı; purge için bekleme süresi buradan sayılır
 
 
 # 1. KULLANICI HESAPLARI VE ONAY SİSTEMİ
@@ -62,6 +63,7 @@ class User(Base):
     is_active = Column(Boolean, default=False)
     approval_status = Column(String, nullable=False, default="Pending")  # 'Approved', 'Pending', 'Rejected'
     approved_by = Column(String, default="")
+    deactivated_at = Column(DateTime, nullable=True, default=None)  # Pasif (kalıcı) kullanıcı; yeniden aktifleştirilemez
     created_at = Column(String)
     failed_login_attempts = Column(Integer, default=0)
     locked_until = Column(String, default="")
@@ -259,3 +261,35 @@ class UserSession(Base):
     expires_at = Column(DateTime, nullable=False)
     revoked_at = Column(DateTime, nullable=True, default=None)
 
+
+# 8. KULLANICI DAVETLERİ (token yalnızca hash olarak saklanır, tek kullanımlık ve süreli)
+class UserInvitation(Base):
+    __tablename__ = "user_invitations"
+    __table_args__ = (
+        CheckConstraint(_in_clause("role", USER_ROLES), name="ck_invitation_role"),
+        CheckConstraint("expires_at > created_at", name="ck_invitation_expiry_after_creation"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    email = Column(String, nullable=False)
+    full_name = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    unit = Column(String, default="Merkez")
+    title = Column(String, default="Saha Personeli")
+    token_hash = Column(String, unique=True, index=True, nullable=False)
+    created_by = Column(String, default="")
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True, default=None)
+
+
+# 9. PLATFORM DENETİM KAYDI (kurum bağımsız: tenant_id değil target_tenant_id taşır)
+class PlatformAuditLog(Base):
+    __tablename__ = "platform_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    timestamp = Column(String, nullable=False)
+    action = Column(String, nullable=False)
+    target_tenant_id = Column(Integer, nullable=True, index=True)
+    details = Column(Text, default="")

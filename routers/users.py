@@ -1,4 +1,5 @@
-from datetime import datetime
+import secrets
+from datetime import datetime, timedelta
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,9 +9,11 @@ import models
 from database import get_db
 from core.scope import TenantScope
 from core.deps import get_current_user
-from core.helpers import ALLOWED_ROLES, normalize_name, save_audit
-from core.schemas import UserApprovalAction
-from core.security import hash_password, validate_password_policy
+from core.helpers import (
+    ALLOWED_ROLES, enforce_user_seat, normalize_name, revoke_user_sessions, save_audit,
+)
+from core.schemas import InvitationCreate, UserApprovalAction, UserStatusAction
+from core.security import hash_password, hash_token, validate_password_policy
 
 router = APIRouter()
 
@@ -108,8 +111,14 @@ def approve_or_change_role(
         save_audit(db, tenant_id, current_user["full_name"], "KULLANICI_REDDEDİLDİ", f"{target.full_name} başvurusu reddedildi.")
         return {"message": f"{target.full_name} başvurusu reddedildi."}
 
+    if target.deactivated_at:
+        raise HTTPException(status_code=400, detail="Pasif hesap yeniden onaylanamaz; yeni bir davet gerekir.")
+    if target.approval_status != "Approved":
+        # Beklemedeki veya reddedilmiş hesap onaylanıyor: koltuk kotası kontrol edilir
+        enforce_user_seat(db, tenant_id)
+        target.is_active = True
+    # Onaylı ve askıdaki hesabın rolü değişir ama askı durumu korunur
     target.role = data.target_role
-    target.is_active = True
     target.approval_status = "Approved"
     target.approved_by = current_user["full_name"]
     db.commit()
@@ -180,7 +189,111 @@ def create_user_direct(
         approved_by=current_user["full_name"],
         created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     )
+    enforce_user_seat(db, tenant_id)
     db.add(u)
     db.commit()
     save_audit(db, tenant_id, current_user["full_name"], "DOĞRUDAN_HESAP_AÇILDI", f"{full_name} ({role}) hesabı oluşturuldu.")
     return {"message": f"{full_name} hesabı aktif olarak oluşturuldu."}
+
+
+def _other_active_admins(scope: TenantScope, target_id: int) -> int:
+    return scope.query(models.User).filter(
+        models.User.id != target_id,
+        models.User.role == "admin",
+        models.User.is_active == True,
+        models.User.approval_status == "Approved",
+    ).count()
+
+
+# --- KULLANICI YAŞAM DÖNGÜSÜ: askıya alma, etkinleştirme, pasifleştirme ---
+@router.post("/api/users/{user_id}/status")
+def change_user_status(
+    user_id: int,
+    data: UserStatusAction,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user["role"] not in ("admin", "yetkili"):
+        raise HTTPException(status_code=403, detail="Kullanıcı durumunu yalnızca Admin ve Yetkili değiştirebilir!")
+
+    tenant_id = current_user["tenant_id"]
+    scope = TenantScope(db, tenant_id)
+    target = scope.query(models.User).filter(models.User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı!")
+    if normalize_name(data.confirm_full_name) != normalize_name(target.full_name):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Güvenlik doğrulaması başarısız! İşlemi onaylamak için '{target.full_name}' adını eksiksiz yazmalısınız.",
+        )
+    if target.role == "admin" and current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin hesaplarını yalnızca bir Admin yönetebilir!")
+    if target.id == current_user["id"] and data.action != "reactivate":
+        raise HTTPException(status_code=400, detail="Kendi hesabınızı askıya alamaz veya pasifleştiremezsiniz.")
+
+    if data.action in ("suspend", "deactivate"):
+        if target.approval_status != "Approved" or target.deactivated_at or not target.is_active:
+            raise HTTPException(status_code=400, detail="Yalnızca aktif kullanıcılar askıya alınabilir veya pasifleştirilebilir.")
+        if target.role == "admin" and _other_active_admins(scope, target.id) == 0:
+            raise HTTPException(status_code=400, detail="Kurumda en az bir aktif Admin kalmalıdır!")
+        target.is_active = False
+        if data.action == "deactivate":
+            target.deactivated_at = datetime.utcnow()
+        new_status = "pasif" if data.action == "deactivate" else "askıda"
+        revoke_user_sessions(db, tenant_id, target.id)
+    else:
+        if target.deactivated_at:
+            raise HTTPException(status_code=400, detail="Pasif kullanıcı yeniden etkinleştirilemez; yeni bir davet gerekir.")
+        if target.approval_status != "Approved" or target.is_active:
+            raise HTTPException(status_code=400, detail="Yalnızca askıdaki kullanıcılar etkinleştirilebilir.")
+        target.is_active = True
+        new_status = "aktif"
+
+    db.commit()
+    save_audit(db, tenant_id, current_user["full_name"], "KULLANICI_DURUMU", f"{target.full_name}: {data.action} -> {new_status}")
+    return {"message": f"{target.full_name} hesabı: {new_status}.", "status": new_status}
+
+
+# --- KULLANICI DAVETİ: token yalnızca bir kez gösterilir, veritabanında hash olarak tutulur ---
+@router.post("/api/users/invitations")
+def create_invitation(
+    data: InvitationCreate,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user["role"] not in ("admin", "yetkili"):
+        raise HTTPException(status_code=403, detail="Davet yalnızca Admin ve Yetkili tarafından oluşturulabilir!")
+    if data.role == "admin" and current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin rolünde davet yalnızca bir Admin tarafından oluşturulabilir!")
+
+    tenant_id = current_user["tenant_id"]
+    scope = TenantScope(db, tenant_id)
+    email = data.email.strip().lower()
+    if "@" not in email or not data.full_name.strip():
+        raise HTTPException(status_code=400, detail="Geçerli bir e-posta adresi ve ad soyad zorunludur!")
+    if scope.query(models.User).filter(models.User.email == email).first():
+        raise HTTPException(status_code=400, detail="Bu e-posta adresi bu kurumda zaten kayıtlı!")
+    enforce_user_seat(db, tenant_id)
+
+    token = secrets.token_urlsafe(32)
+    now = datetime.utcnow()
+    expires = now + timedelta(hours=72)
+    db.add(models.UserInvitation(
+        tenant_id=tenant_id,
+        email=email,
+        full_name=data.full_name.strip(),
+        role=data.role,
+        unit=data.unit.strip() or "Merkez",
+        title=data.title.strip() or "Saha Personeli",
+        token_hash=hash_token(token),
+        created_by=current_user["full_name"],
+        created_at=now,
+        expires_at=expires,
+    ))
+    db.commit()
+    save_audit(db, tenant_id, current_user["full_name"], "DAVET_OLUSTURULDU", f"{email} ({data.role}) için davet oluşturuldu.")
+    return {
+        "message": "Davet oluşturuldu. Bağlantı yalnızca bu yanıtta gösterilir ve 72 saat geçerlidir.",
+        "invite_token": token,
+        "expires_at": expires.isoformat(),
+    }

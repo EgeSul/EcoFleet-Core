@@ -9,6 +9,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
 from fastapi import HTTPException
 
+from core import config as app_config
 from core.config import ACCESS_TOKEN_EXPIRE_MINUTES, SECRET_KEY
 
 
@@ -60,3 +61,12 @@ def verify_access_token(token: str) -> Optional[Dict[str, int]]:
         return payload
     except Exception:
         return None
+
+
+def require_platform_key(provided: Optional[str]) -> None:
+    """Platform yönetimi uçlarını korur. Anahtar tanımlı değilse uç noktalar kapalıdır (404)."""
+    key = app_config.PLATFORM_ADMIN_KEY
+    if not key:
+        raise HTTPException(status_code=404, detail="Bulunamadı.")
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), key.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Platform yetkisi gerekli!")

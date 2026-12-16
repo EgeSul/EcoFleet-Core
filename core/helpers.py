@@ -6,7 +6,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+
 import models
+from core.plans import PLAN_LIMITS
+from core.scope import TenantScope
 
 
 VEHICLE_KEYS = [
@@ -180,3 +183,53 @@ def normalize_vehicle_numbers(data: Dict[str, Any]) -> None:
     for field, label in VEHICLE_NUMERIC_FIELDS.items():
         if field in data:
             data[field] = parse_non_negative_number(label, data[field])
+
+
+def _plan_limits(db: Session, tenant_id: int) -> dict:
+    tenant = TenantScope(db, tenant_id).tenant()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Kurum bulunamadı!")
+    return PLAN_LIMITS.get(tenant.plan, PLAN_LIMITS["demo"])
+
+
+def count_seats(db: Session, tenant_id: int) -> int:
+    """Kullanıcı koltuğu: onaylı ve pasif olmayan hesaplar (askıdakiler de koltuk tutar)."""
+    return (
+        TenantScope(db, tenant_id).query(models.User)
+        .filter(models.User.approval_status == "Approved", models.User.deactivated_at.is_(None))
+        .count()
+    )
+
+
+def enforce_user_seat(db: Session, tenant_id: int) -> None:
+    limit = _plan_limits(db, tenant_id)["users"]
+    if limit is None:
+        return
+    if count_seats(db, tenant_id) >= limit:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Kullanıcı kotası doldu ({limit} kullanıcı). Planınızı yükseltin veya pasif kullanıcı kaldırın.",
+        )
+
+
+def enforce_vehicle_quota(db: Session, tenant_id: int, additional: int) -> None:
+    if additional <= 0:
+        return
+    limit = _plan_limits(db, tenant_id)["vehicles"]
+    if limit is None:
+        return
+    current = TenantScope(db, tenant_id).query(models.Vehicle).count()
+    if current + additional > limit:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Araç kotası aşılıyor (limit {limit}, mevcut {current}, eklenecek {additional}).",
+        )
+
+
+def revoke_user_sessions(db: Session, tenant_id: int, user_id: int) -> int:
+    """Kullanıcının tüm açık oturumlarını kapatır (askıya alma ve pasifleştirmede)."""
+    return (
+        TenantScope(db, tenant_id).query(models.UserSession)
+        .filter(models.UserSession.user_id == user_id, models.UserSession.revoked_at.is_(None))
+        .update({"revoked_at": datetime.utcnow()}, synchronize_session=False)
+    )

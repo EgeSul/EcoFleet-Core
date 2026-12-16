@@ -11,8 +11,8 @@ from services.tenant_service import TenantService
 from core.config import REFRESH_TOKEN_EXPIRE_DAYS
 from core.scope import TenantScope
 from core.deps import create_user_session, get_current_user
-from core.helpers import push_notification, save_audit
-from core.schemas import ChangePasswordRequest, LoginRequest, RefreshRequest, RegisterRequest
+from core.helpers import enforce_user_seat, push_notification, save_audit
+from core.schemas import ChangePasswordRequest, InvitationAccept, LoginRequest, RefreshRequest, RegisterRequest
 from core.security import (
     create_access_token, hash_password, hash_token, ph, validate_password_policy, verify_password,
 )
@@ -67,11 +67,15 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     if user.approval_status == "Rejected":
         raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
 
-    if user.approval_status == "Pending" or not user.is_active:
+    if user.approval_status == "Pending":
         raise HTTPException(
             status_code=403,
             detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır! Onaylandıktan sonra giriş yapabilirsiniz.",
         )
+    if user.deactivated_at:
+        raise HTTPException(status_code=403, detail="Hesabınız pasif durumdadır. Yönetici ile iletişime geçin.")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Hesabınız askıya alınmıştır. Yönetici ile iletişime geçin.")
 
     if not tenant:
         tenant = db.query(models.Tenant).filter(models.Tenant.id == user.tenant_id).first()
@@ -124,6 +128,9 @@ def refresh_session(data: RefreshRequest, db: Session = Depends(get_db)):
     ).first()
     if not user:
         raise HTTPException(status_code=403, detail="Hesabınız aktif değil!")
+    tenant = db.query(models.Tenant).filter(models.Tenant.id == session.tenant_id).first()
+    if not tenant or not tenant.is_active:
+        raise HTTPException(status_code=403, detail="Kurum hesabınız aktif değil veya dondurulmuştur!")
 
     # Token Rotation: Eski refresh token tek kullanımlıktır, yenisiyle değiştirilir
     new_refresh = secrets.token_urlsafe(48)
@@ -266,3 +273,62 @@ def register_account(data: RegisterRequest, request: Request, db: Session = Depe
         f"'{uname}' hesabı onay beklemek üzere kaydedildi.",
     )
     return {"message": "Kayıt başvurunuz alındı! Admin veya Yetkili onayından sonra giriş yapabilirsiniz."}
+
+
+@router.post("/api/auth/invitations/accept")
+def accept_invitation(data: InvitationAccept, db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    token_hash = hash_token(data.token.strip())
+    invitation = db.query(models.UserInvitation).filter(
+        models.UserInvitation.token_hash == token_hash,
+        models.UserInvitation.used_at.is_(None),
+        models.UserInvitation.expires_at > now,
+    ).first()
+    if not invitation:
+        raise HTTPException(status_code=400, detail="Davet bağlantısı geçersiz, kullanılmış veya süresi dolmuş!")
+
+    tenant = db.query(models.Tenant).filter(models.Tenant.id == invitation.tenant_id).first()
+    if not tenant or not tenant.is_active or tenant.archived_at:
+        raise HTTPException(status_code=403, detail="Bu kurum şu anda yeni kullanıcı kabul etmiyor!")
+
+    uname = data.username.strip().lower()
+    if not uname:
+        raise HTTPException(status_code=400, detail="Kullanıcı adı zorunludur!")
+    validate_password_policy(data.password)
+
+    scope = TenantScope(db, invitation.tenant_id)
+    if scope.query(models.User).filter(models.User.username == uname).first():
+        raise HTTPException(status_code=400, detail=f"'{uname}' kullanıcı adı bu kurumda zaten kayıtlı!")
+    if scope.query(models.User).filter(models.User.email == invitation.email).first():
+        raise HTTPException(status_code=400, detail="Bu e-posta adresi bu kurumda zaten kayıtlı!")
+    enforce_user_seat(db, invitation.tenant_id)
+
+    # Tek kullanımlık: koşullu güncelleme ile aynı davetin iki kez kabulü engellenir
+    claimed = db.query(models.UserInvitation).filter(
+        models.UserInvitation.id == invitation.id,
+        models.UserInvitation.used_at.is_(None),
+    ).update({"used_at": now}, synchronize_session=False)
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Davet bağlantısı kullanılmış!")
+
+    user = models.User(
+        tenant_id=invitation.tenant_id,
+        username=uname,
+        email=invitation.email,
+        phone=data.phone.strip(),
+        password_hash=hash_password(data.password),
+        full_name=invitation.full_name,
+        role=invitation.role,
+        unit=invitation.unit or "Merkez",
+        title=invitation.title or "Saha Personeli",
+        photo="",
+        is_active=True,
+        approval_status="Approved",
+        approved_by=f"davet:{invitation.created_by}",
+        created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    db.add(user)
+    db.commit()
+    save_audit(db, invitation.tenant_id, user.full_name, "DAVET_KABUL_EDILDI", f"'{uname}' davet ile hesap oluşturdu.")
+    return {"message": "Hesabınız oluşturuldu. Giriş yapabilirsiniz."}
