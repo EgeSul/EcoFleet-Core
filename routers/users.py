@@ -2,7 +2,9 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 import models
@@ -12,7 +14,7 @@ from core.permissions import (
     USER_APPROVE, USER_ASSIGN_ADMIN, USER_CREATE_DIRECT, USER_INVITE, USER_MANAGE_STATUS, USER_READ, has_permission, require_permission,
 )
 from core.helpers import (
-    ALLOWED_ROLES, enforce_user_seat, normalize_name, revoke_user_sessions, save_audit,
+    ALLOWED_ROLES, enforce_user_seat, normalize_name, paginate, revoke_user_sessions, save_audit,
 )
 from core.schemas import InvitationCreate, UserApprovalAction, UserStatusAction
 from core.security import hash_password, hash_token, validate_password_policy
@@ -22,15 +24,16 @@ router = APIRouter()
 
 # --- 2. KULLANICI YÖNETİMİ (GİZLİLİK KORUMALI & İSİM DOĞRULAMALI ONAY/YETKİ) ---
 @router.get("/api/users")
-def list_users(current_user: dict = Depends(require_permission(USER_READ)), db: Session = Depends(get_db)):
+def list_users(
+    response: Response,
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(require_permission(USER_READ)),
+    db: Session = Depends(get_db),
+):
     scope = TenantScope(db, current_user["tenant_id"])
-
-    users = (
-        scope.query(models.User)
-        .filter(models.User.tenant_id == current_user["tenant_id"])
-        .order_by(models.User.id.desc())
-        .all()
-    )
+    query = scope.query(models.User).order_by(models.User.id.desc())
+    users = paginate(query, response, limit, offset)
     return [
         {
             "id": u.id,

@@ -41,6 +41,6 @@ if (-not (Test-Path 'node_modules')) {
 }
 
 Set-Location $PSScriptRoot
-Start-Process powershell -ArgumentList '-NoExit', '-Command', "Set-Location '$PSScriptRoot'; & '$pythonExe' -m uvicorn main:app --host 127.0.0.1 --port 8000"
+Start-Process powershell -ArgumentList '-NoExit', '-Command', "Set-Location '$PSScriptRoot'; & '$pythonExe' scripts/migrate.py; & '$pythonExe' -m uvicorn main:app --host 127.0.0.1 --port 8000"
 Start-Process powershell -ArgumentList '-NoExit', '-Command', "Set-Location '$PSScriptRoot\EcoFleet.UI'; npm run dev -- --host 127.0.0.1 --port 5173"
 Start-Process 'http://127.0.0.1:5173'

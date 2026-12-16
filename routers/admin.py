@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 import models
@@ -9,22 +11,23 @@ from core.scope import TenantScope
 from core.permissions import (
     AUDIT_READ, BACKUP_CREATE, BACKUP_EXPORT, BACKUP_RESTORE, require_permission,
 )
-from core.helpers import save_audit
+from core.helpers import paginate, save_audit
 from core.schemas import TenantRestoreRequest
 
 router = APIRouter()
 
 
 @router.get("/api/logs/audit")
-def get_audit_logs(current_user: dict = Depends(require_permission(AUDIT_READ)), db: Session = Depends(get_db)):
+def get_audit_logs(
+    response: Response,
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(require_permission(AUDIT_READ)),
+    db: Session = Depends(get_db),
+):
     scope = TenantScope(db, current_user["tenant_id"])
-    return (
-        scope.query(models.AuditLog)
-        .filter(models.AuditLog.tenant_id == current_user["tenant_id"])
-        .order_by(models.AuditLog.id.desc())
-        .limit(250)
-        .all()
-    )
+    query = scope.query(models.AuditLog).order_by(models.AuditLog.id.desc())
+    return paginate(query, response, limit, offset, default_limit=250)
 
 
 @router.post("/api/admin/backup-database")
