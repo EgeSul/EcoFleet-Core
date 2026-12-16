@@ -6,7 +6,10 @@ import sys
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from datetime import datetime, timedelta
+
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -16,7 +19,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 import main
 import models
 from routers import tenants as tenants_router
-from database import get_db
+from database import enable_sqlite_foreign_keys, get_db
 
 # Gerçek veritabanına dokunmadan tamamen RAM üzerinde çalışan geçici test DB
 TEST_ENGINE = create_engine(
@@ -24,6 +27,7 @@ TEST_ENGINE = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+enable_sqlite_foreign_keys(TEST_ENGINE)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=TEST_ENGINE)
 
 
@@ -561,6 +565,7 @@ def test_deployment_files_include_runtime_packages():
     assert "COPY services ./services" in dockerfile
     assert "COPY core ./core" in dockerfile
     assert "COPY routers ./routers" in dockerfile
+    assert "COPY scripts ./scripts" in dockerfile
     assert "COPY EcoFleet.API ./EcoFleet.API" in dockerfile
     with open(os.path.join(root, "requirements.txt"), encoding="utf-8") as f:
         requirements = f.read().lower()
@@ -666,3 +671,180 @@ def test_routers_do_not_read_tenant_id_from_payload():
                 if pattern.search(line):
                     offenders.append(f"{os.path.basename(path)}:{lineno}")
     assert offenders == [], f"İstek gövdesinden tenant_id okunuyor: {offenders}"
+
+
+# 17. FAZ 3: VERİTABANI KISITLARI (benzersizlik, CHECK, bileşik yabancı anahtar)
+def _expect_ok(obj):
+    db = TestingSessionLocal()
+    try:
+        db.add(obj)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _expect_violation(obj):
+    db = TestingSessionLocal()
+    try:
+        db.add(obj)
+        with pytest.raises(IntegrityError):
+            db.commit()
+    finally:
+        db.rollback()
+        db.close()
+
+
+def _user(**overrides):
+    base = dict(
+        tenant_id=1, username="kullanici", password_hash="hash", full_name="Test Kullanici",
+        role="personel", approval_status="Approved", is_active=True, phone="",
+    )
+    base.update(overrides)
+    return models.User(**base)
+
+
+def test_daily_km_one_record_per_plate_per_day_per_tenant():
+    _expect_ok(models.DailyKmLog(tenant_id=1, plate="34 GUN 1", date_str="2026-01-01",
+                                 first_km=10, last_km=20, daily_km_diff=10))
+    # Aynı kurum, aynı plaka, aynı gün: reddedilir
+    _expect_violation(models.DailyKmLog(tenant_id=1, plate="34 GUN 1", date_str="2026-01-01",
+                                        first_km=30, last_km=40, daily_km_diff=10))
+    # Başka kurum aynı plaka ve gün için kayıt açabilir
+    _expect_ok(models.DailyKmLog(tenant_id=2, plate="34 GUN 1", date_str="2026-01-01",
+                                 first_km=1, last_km=2, daily_km_diff=1))
+
+
+def test_daily_km_numeric_checks_reject_negative_and_inverted_values():
+    _expect_violation(models.DailyKmLog(tenant_id=1, plate="34 NEG 1", date_str="2026-01-02", first_km=-1, last_km=5))
+    _expect_violation(models.DailyKmLog(tenant_id=1, plate="34 NEG 2", date_str="2026-01-02", first_km=50, last_km=10))
+    _expect_violation(models.DailyKmLog(tenant_id=1, plate="34 NEG 3", date_str="2026-01-02",
+                                        first_km=5, last_km=10, edit_count=0))
+    _expect_ok(models.DailyKmLog(tenant_id=1, plate="34 NEG 4", date_str="2026-01-02",
+                                 first_km=5, last_km=10, daily_km_diff=5))
+
+
+def test_fuel_numeric_checks_reject_negative_values():
+    base = dict(tenant_id=1, plate="34 YAK 1", plate_norm="34YAK1", row_hash="h-ok")
+    _expect_violation(models.FuelRecord(**{**base, "row_hash": "h-1", "liters": -1.0}))
+    _expect_violation(models.FuelRecord(**{**base, "row_hash": "h-2", "total_amount": -5.0}))
+    _expect_ok(models.FuelRecord(**{**base, "row_hash": "h-3", "liters": 40.0, "total_amount": 1200.0}))
+
+
+def test_role_approval_and_plan_are_limited_to_known_values():
+    _expect_violation(_user(username="rolsuz", role="superuser"))
+    _expect_violation(_user(username="onaysiz", approval_status="Bekliyor"))
+    _expect_ok(_user(username="gecerli", role="yetkili", approval_status="Pending"))
+
+    db = TestingSessionLocal()
+    try:
+        db.add(models.Tenant(name="Plansiz", slug="plansiz", plan="gold", is_active=True))
+        with pytest.raises(IntegrityError):
+            db.commit()
+    finally:
+        db.rollback()
+        db.close()
+    _expect_ok(models.Tenant(name="Pro Kurum", slug="pro-kurum", plan="pro", is_active=True))
+
+
+def test_phone_is_unique_per_tenant_but_empty_phones_are_allowed():
+    _expect_ok(_user(username="tel1", phone="5559990001"))
+    # Aynı kurumda aynı telefon: reddedilir
+    _expect_violation(_user(username="tel2", phone="5559990001"))
+    # Başka kurumda aynı telefon: izinli
+    _expect_ok(_user(tenant_id=2, username="tel3", phone="5559990001"))
+    # Boş telefonlar birbiriyle çakışmaz
+    _expect_ok(_user(username="bos1", phone=""))
+    _expect_ok(_user(username="bos2", phone=""))
+
+
+def test_user_must_belong_to_a_tenant():
+    _expect_violation(_user(username="kurumsuz", tenant_id=None))
+
+
+def test_session_must_belong_to_the_same_tenant_as_its_user():
+    db = TestingSessionLocal()
+    admin_a = db.query(models.User).filter(models.User.username == "admin_a").first()
+    admin_a_id = admin_a.id
+    db.close()
+    now = datetime.utcnow()
+
+    def session(tenant_id, token):
+        return models.UserSession(
+            tenant_id=tenant_id, user_id=admin_a_id, refresh_token_hash=token,
+            created_at=now, expires_at=now + timedelta(days=1),
+        )
+
+    # Kullanıcının kendi kurumuna ait oturum: kabul
+    _expect_ok(session(1, "tok-own"))
+    # Firma A kullanıcısının Firma B kurumuna bağlı oturumu: reddedilir (bileşik FK)
+    _expect_violation(session(2, "tok-cross"))
+
+
+def test_session_expiry_must_be_after_creation():
+    db = TestingSessionLocal()
+    admin_a_id = db.query(models.User).filter(models.User.username == "admin_a").first().id
+    db.close()
+    now = datetime.utcnow()
+    _expect_violation(models.UserSession(
+        tenant_id=1, user_id=admin_a_id, refresh_token_hash="tok-expired",
+        created_at=now, expires_at=now,
+    ))
+
+
+def test_duplicate_phone_in_same_tenant_returns_409_via_api():
+    _, headers_a = login_as("admin_a")
+    first = _create_direct(headers_a, username="telefonlu1", phone="5551230001")
+    assert first.status_code == 200, first.text
+    # Aynı kurumda aynı telefon: istemciye 409 (iç hata ayrıntısı yok)
+    dup = _create_direct(headers_a, username="telefonlu2", phone="5551230001")
+    assert dup.status_code == 409
+    assert "Lütfen" in dup.json()["detail"] or "tekrar" in dup.json()["detail"]
+    assert "sqlalchemy" not in dup.text.lower()
+    # Başka kurum aynı telefonla açabilir
+    _, headers_b = login_as("admin_b")
+    other = _create_direct(headers_b, username="telefonlu3", phone="5551230001")
+    assert other.status_code == 200, other.text
+
+
+def test_integrity_checker_reports_violations_in_legacy_database(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "check_integrity", os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "check_integrity.py")
+    )
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+
+    # Yeni kurulum: temiz, ihlal yok
+    clean_engine = create_engine(f"sqlite:///{(tmp_path / 'clean.db').as_posix()}")
+    models.Base.metadata.create_all(bind=clean_engine)
+    assert all(not count for _, count, _ in checker.run_checks(clean_engine) if count is not None)
+
+    # Eski kurulum simülasyonu: kısıtlar yokken yazılmış ihlalli veri
+    legacy_engine = create_engine(f"sqlite:///{(tmp_path / 'legacy.db').as_posix()}")
+
+    @event.listens_for(legacy_engine, "connect")
+    def _relax(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA ignore_check_constraints=ON")
+        cursor.close()
+
+    models.Base.metadata.create_all(bind=legacy_engine)
+    with legacy_engine.begin() as connection:
+        connection.execute(text("DROP INDEX uq_user_tenant_phone"))
+    db = sessionmaker(bind=legacy_engine)()
+    db.add(models.Tenant(id=1, name="Eski", slug="eski", plan="gold", is_active=True))
+    db.add(_user(username="eski1", phone="5550001111"))
+    db.add(_user(username="eski2", phone="5550001111"))
+    db.add(_user(username="eski3", role="superuser"))
+    db.add(models.DailyKmLog(tenant_id=1, plate="34 ESK 1", date_str="2026-03-01", first_km=-4, last_km=2, daily_km_diff=0))
+    db.commit()
+    db.close()
+
+    results = {label: count for label, count, _ in checker.run_checks(legacy_engine) if count is not None}
+    assert results["aynı kurumda aynı telefon (boş olmayan)"] == 1
+    assert results["geçersiz kullanıcı rolü"] == 1
+    assert results["geçersiz kurum planı"] == 1
+    assert results["günlük KM: negatif değer, son KM < ilk KM veya edit_count < 1"] == 1
+    assert checker.main(["--url", f"sqlite:///{(tmp_path / 'legacy.db').as_posix()}"]) == 1
+    assert checker.main(["--url", f"sqlite:///{(tmp_path / 'clean.db').as_posix()}"]) == 0
+

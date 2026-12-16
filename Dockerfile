@@ -16,6 +16,7 @@ COPY EcoFleet.API ./EcoFleet.API
 COPY services ./services
 COPY core ./core
 COPY routers ./routers
+COPY scripts ./scripts
 
 RUN mkdir -p /app/logs /app/backups
 
