@@ -1,0 +1,268 @@
+import secrets
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+import models
+from database import get_db
+from services.tenant_service import TenantService
+from core.config import REFRESH_TOKEN_EXPIRE_DAYS
+from core.scope import TenantScope
+from core.deps import create_user_session, get_current_user
+from core.helpers import push_notification, save_audit
+from core.schemas import ChangePasswordRequest, LoginRequest, RefreshRequest, RegisterRequest
+from core.security import (
+    create_access_token, hash_password, hash_token, ph, validate_password_policy, verify_password,
+)
+
+router = APIRouter()
+
+
+# --- 1. GİRİŞ (KULLANICI ADI / E-POSTA / TELEFON), OTURUM & KAYIT BAŞVURU SİSTEMİ ---
+@router.post("/api/auth/login")
+def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    ident = data.identifier.strip()
+    ident_low = ident.lower()
+
+    raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
+    tenant = None
+    if raw_slug:
+        tenant = TenantService.get_by_slug(db, raw_slug)
+        if not tenant:
+            raise HTTPException(status_code=404, detail=f"'{raw_slug}' kurumu bulunamadı!")
+        if not tenant.is_active:
+            raise HTTPException(status_code=403, detail="Bu kurum hesabı askıya alınmış veya dondurulmuştur!")
+
+    user_query = db.query(models.User).filter(
+        or_(
+            models.User.username == ident_low,
+            models.User.email == ident_low,
+            models.User.phone == ident,
+        )
+    )
+    if tenant:
+        user = user_query.filter(models.User.tenant_id == tenant.id).first()
+    else:
+        matches = user_query.limit(2).all()
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Bu kullanıcı bilgisi birden fazla kurumda kayıtlı. Lütfen kurum kodunu (tenant_slug) belirtin!",
+            )
+        user = matches[0] if matches else None
+
+    if not user:
+        raise HTTPException(status_code=401, detail="Kullanıcı adı, e-posta veya telefon numarası bulunamadı!")
+
+    if not verify_password(data.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Hatalı şifre girdiniz!")
+
+    if ph.check_needs_rehash(user.password_hash):
+        user.password_hash = hash_password(data.password)
+        db.commit()
+
+    # Reddedilen hesap pasif de olduğu için önce 'Rejected' kontrol edilir; yoksa yanlış mesaj gösterilir
+    if user.approval_status == "Rejected":
+        raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
+
+    if user.approval_status == "Pending" or not user.is_active:
+        raise HTTPException(
+            status_code=403,
+            detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır! Onaylandıktan sonra giriş yapabilirsiniz.",
+        )
+
+    if not tenant:
+        tenant = db.query(models.Tenant).filter(models.Tenant.id == user.tenant_id).first()
+        if not tenant or not tenant.is_active:
+            raise HTTPException(status_code=403, detail="Kurum hesabınız aktif değil veya dondurulmuştur!")
+
+    session, refresh_token = create_user_session(db, user, request)
+    access_token = create_access_token(user.id, user.tenant_id, session.id)
+    user_info = {
+        "id": user.id,
+        "tenant_id": user.tenant_id,
+        "username": user.username,
+        "email": user.email or "",
+        "phone": user.phone,
+        "full_name": user.full_name,
+        "role": user.role,
+        "unit": user.unit,
+        "title": user.title,
+        "photo": user.photo,
+    }
+    save_audit(
+        db,
+        user.tenant_id,
+        f"{user.full_name} ({user.role})",
+        "GİRİŞ_YAPILDI",
+        f"'{user.username}' hesabı ile oturum açıldı (IP: {session.ip_address}).",
+    )
+    return {
+        "token": access_token,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "user": user_info,
+    }
+
+@router.post("/api/auth/refresh")
+def refresh_session(data: RefreshRequest, db: Session = Depends(get_db)):
+    token_hash = hash_token(data.refresh_token.strip())
+    session = db.query(models.UserSession).filter(
+        models.UserSession.refresh_token_hash == token_hash,
+        models.UserSession.revoked_at.is_(None),
+        models.UserSession.expires_at > datetime.utcnow(),
+    ).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="Yenileme anahtarı geçersiz veya süresi dolmuş!")
+
+    user = db.query(models.User).filter(
+        models.User.id == session.user_id,
+        models.User.tenant_id == session.tenant_id,
+        models.User.is_active == True,
+    ).first()
+    if not user:
+        raise HTTPException(status_code=403, detail="Hesabınız aktif değil!")
+
+    # Token Rotation: Eski refresh token tek kullanımlıktır, yenisiyle değiştirilir
+    new_refresh = secrets.token_urlsafe(48)
+    session.refresh_token_hash = hash_token(new_refresh)
+    session.expires_at = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    db.commit()
+
+    new_access = create_access_token(user.id, user.tenant_id, session.id)
+    return {
+        "token": new_access,
+        "access_token": new_access,
+        "refresh_token": new_refresh,
+    }
+
+
+@router.post("/api/auth/logout")
+def logout(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    scope = TenantScope(db, current_user["tenant_id"])
+    session = scope.query(models.UserSession).filter(
+        models.UserSession.id == current_user["session_id"],
+        models.UserSession.tenant_id == current_user["tenant_id"],
+    ).first()
+    if session and session.revoked_at is None:
+        session.revoked_at = datetime.utcnow()
+        db.commit()
+    save_audit(db, current_user["tenant_id"], current_user["full_name"], "ÇIKIŞ_YAPILDI", "Oturum kapatıldı.")
+    return {"message": "Oturumunuz güvenli şekilde kapatıldı."}
+
+
+@router.post("/api/auth/logout-all")
+def logout_all_devices(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    scope = TenantScope(db, current_user["tenant_id"])
+    now = datetime.utcnow()
+    scope.query(models.UserSession).filter(
+        models.UserSession.user_id == current_user["id"],
+        models.UserSession.tenant_id == current_user["tenant_id"],
+        models.UserSession.revoked_at.is_(None),
+    ).update({"revoked_at": now})
+    db.commit()
+    save_audit(db, current_user["tenant_id"], current_user["full_name"], "TÜM_OTURUMLAR_KAPATILDI", "Tüm cihazlardan çıkış yapıldı.")
+    return {"message": "Tüm cihazlardaki oturumlar sonlandırıldı."}
+
+
+@router.post("/api/auth/change-password")
+def change_password(
+    data: ChangePasswordRequest,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    scope = TenantScope(db, current_user["tenant_id"])
+    user = scope.query(models.User).filter(
+        models.User.id == current_user["id"],
+        models.User.tenant_id == current_user["tenant_id"],
+    ).first()
+    if not user or not verify_password(data.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Mevcut şifreniz hatalı!")
+
+    validate_password_policy(data.new_password)
+    user.password_hash = hash_password(data.new_password)
+
+    # Şifre değişince diğer tüm cihazların oturumunu kapat (aktif cihaz hariç)
+    scope.query(models.UserSession).filter(
+        models.UserSession.user_id == user.id,
+        models.UserSession.tenant_id == user.tenant_id,
+        models.UserSession.id != current_user["session_id"],
+        models.UserSession.revoked_at.is_(None),
+    ).update({"revoked_at": datetime.utcnow()})
+    db.commit()
+
+    save_audit(db, user.tenant_id, user.full_name, "ŞİFRE_DEĞİŞTİRİLDİ", "Kullanıcı şifresini güncelledi ve diğer oturumları kapattı.")
+    return {"message": "Şifreniz güncellendi ve diğer cihazlardaki oturumlar kapatıldı."}
+
+
+@router.post("/api/auth/register")
+def register_account(data: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    uname = data.username.strip().lower()
+    email = data.email.strip().lower() or None
+    phone = data.phone.strip()
+    
+    # Kurum kodu zorunlu: varsayılan kurum (tenant_id=1) yoktur, başvuru yanlış kuruma düşemez
+    raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
+    if not raw_slug:
+        raise HTTPException(status_code=400, detail="Kayıt için kurum kodu zorunludur!")
+    tenant = TenantService.get_by_slug(db, raw_slug)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Başvuru yapılan kurum bulunamadı!")
+    if not tenant.is_active:
+        raise HTTPException(status_code=403, detail="Bu kurum şu anda yeni kayıt kabul etmiyor!")
+    tenant_id = tenant.id
+    scope = TenantScope(db, tenant_id)
+
+    if not uname or not data.full_name.strip():
+        raise HTTPException(status_code=400, detail="Ad soyad ve kullanıcı adı zorunludur!")
+    validate_password_policy(data.password)
+
+    if scope.query(models.User).filter(
+        models.User.tenant_id == tenant_id,
+        models.User.username == uname,
+    ).first():
+        raise HTTPException(status_code=400, detail=f"'{uname}' kullanıcı adı bu kurumda zaten kayıtlı!")
+    if email and scope.query(models.User).filter(
+        models.User.tenant_id == tenant_id,
+        models.User.email == email,
+    ).first():
+        raise HTTPException(status_code=400, detail=f"'{email}' e-posta adresi bu kurumda zaten kayıtlı!")
+
+    new_user = models.User(
+        tenant_id=tenant_id,
+        username=uname,
+        email=email,
+        phone=phone,
+        password_hash=hash_password(data.password),
+        full_name=data.full_name.strip(),
+        role="personel",
+        unit=data.unit.strip() or "Merkez",
+        title=data.title or "Saha Personeli",
+        photo=data.photo or "",
+        is_active=False,
+        approval_status="Pending",
+        approved_by="",
+        created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    db.add(new_user)
+    db.commit()
+
+    push_notification(
+        db,
+        tenant_id,
+        data.full_name.strip(),
+        "aday_kullanici",
+        "KULLANICI_ONAY",
+        f"Yeni Kayıt Başvurusu: {data.full_name.strip()}",
+        f"{data.unit} biriminden {data.full_name} ({email or '-'} / {phone}) hesap onayı bekliyor.",
+    )
+    save_audit(
+        db,
+        tenant_id,
+        data.full_name.strip(),
+        "KAYIT_BAŞVURUSU",
+        f"'{uname}' hesabı onay beklemek üzere kaydedildi.",
+    )
+    return {"message": "Kayıt başvurunuz alındı! Admin veya Yetkili onayından sonra giriş yapabilirsiniz."}

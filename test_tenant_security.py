@@ -1,5 +1,9 @@
+import ast
+import glob
 import os
+import re
 import sys
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -11,6 +15,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import main
 import models
+from routers import tenants as tenants_router
 from database import get_db
 
 # Gerçek veritabanına dokunmadan tamamen RAM üzerinde çalışan geçici test DB
@@ -287,7 +292,7 @@ def test_tenant_scoped_backup_and_restore():
 
     # 6. KURUM ONBOARDING, SUBDOMAIN/SLUG GİRİŞİ VE DONDURULAN KURUM KİLİDİ TESTİ
 def test_tenant_onboarding_subdomain_login_and_suspension(monkeypatch):
-    monkeypatch.setattr(main, "PLATFORM_ADMIN_KEY", PLATFORM_KEY)
+    monkeypatch.setattr(tenants_router, "PLATFORM_ADMIN_KEY", PLATFORM_KEY)
     # İki farklı şirket AYNI 'admin' kullanıcı adıyla açılabilmeli
     r1 = client.post(
         "/api/tenants/onboard",
@@ -364,11 +369,11 @@ def test_platform_onboarding_requires_platform_key(monkeypatch):
         "admin_full_name": "Gamze Gamma",
     }
     # Anahtar tanımlı değilse uç nokta kapalıdır
-    monkeypatch.setattr(main, "PLATFORM_ADMIN_KEY", "")
+    monkeypatch.setattr(tenants_router, "PLATFORM_ADMIN_KEY", "")
     assert client.post("/api/tenants/onboard", json=payload, headers=PLATFORM_HEADERS).status_code == 404
 
     # Anahtar tanımlıyken anahtarsız veya yanlış anahtarlı istek reddedilir
-    monkeypatch.setattr(main, "PLATFORM_ADMIN_KEY", PLATFORM_KEY)
+    monkeypatch.setattr(tenants_router, "PLATFORM_ADMIN_KEY", PLATFORM_KEY)
     assert client.post("/api/tenants/onboard", json=payload).status_code == 403
     assert client.post("/api/tenants/onboard", json=payload, headers={"X-Platform-Key": "yanlis"}).status_code == 403
     assert client.post("/api/tenants/onboard", json=payload, headers=PLATFORM_HEADERS).status_code == 200
@@ -554,7 +559,110 @@ def test_deployment_files_include_runtime_packages():
     with open(os.path.join(root, "Dockerfile"), encoding="utf-8") as f:
         dockerfile = f.read()
     assert "COPY services ./services" in dockerfile
+    assert "COPY core ./core" in dockerfile
+    assert "COPY routers ./routers" in dockerfile
     assert "COPY EcoFleet.API ./EcoFleet.API" in dockerfile
     with open(os.path.join(root, "requirements.txt"), encoding="utf-8") as f:
         requirements = f.read().lower()
     assert "argon2-cffi" in requirements
+
+
+# 13. TENANT KAPSAMI: ÇAPRAZ KİRACI KAYNAK ERİŞİM MATRİSİ (parametrik)
+def _tenant_a_resources():
+    _, headers_a = login_as("admin_a")
+    veh_id = client.post("/api/vehicles/save", json={"plate": "34 MTX 001"}, headers=headers_a).json()["vehicle"]["id"]
+    client.post(
+        "/api/modules/create",
+        json={"module_key": "faults", "record": {"Plaka": "34 MTX 001", "Durum": "Arızalı"}},
+        headers=headers_a,
+    )
+    mod_id = client.get("/api/modules", headers=headers_a).json()["faults"][0]["id"]
+    notif_id = client.get("/api/notifications", headers=headers_a).json()[0]["id"]
+    admin_id = login_as("admin_a")[0]["user"]["id"]
+    return {"vehicle": veh_id, "module": mod_id, "notification": notif_id, "user": admin_id}
+
+
+@pytest.mark.parametrize(
+    "method,path_tpl,body,params",
+    [
+        ("POST", "/api/vehicles/save", {"id": "{vehicle}", "plate": "34 MTX 001", "km": "1"}, None),
+        ("DELETE", "/api/vehicles/{vehicle}", None, {"confirm_plate": "34MTX001"}),
+        ("DELETE", "/api/modules/{module}", None, None),
+        ("POST", "/api/notifications/{notification}/toggle-read", None, None),
+        ("POST", "/api/users/{user}/approve-or-role",
+         {"confirm_full_name": "Ali A", "target_role": "personel", "approve": False}, None),
+    ],
+)
+def test_cross_tenant_resource_matrix(method, path_tpl, body, params):
+    ids = _tenant_a_resources()
+    _, headers_b = login_as("admin_b")
+    _, headers_a = login_as("admin_a")
+
+    path = path_tpl.format(**ids)
+    if body is not None:
+        body = {k: (ids[v[1:-1]] if isinstance(v, str) and v.startswith("{") else v) for k, v in body.items()}
+    resp = client.request(method, path, json=body, params=params, headers=headers_b)
+    assert resp.status_code == 404, f"{method} {path} -> {resp.status_code} {resp.text}"
+
+    # Firma B'nin denemesi Firma A'nın kaynağını değiştirmemeli
+    assert len(client.get("/api/vehicles", headers=headers_a).json()) == 1
+    assert len(client.get("/api/modules", headers=headers_a).json()["faults"]) == 1
+    assert client.get("/api/notifications", headers=headers_a).json()[0]["id"] == ids["notification"]
+
+
+# 14. İSTEK GÖVDESİNDEKİ tenant_id YOK SAYILIR (kurum yalnızca token'dan)
+def test_request_body_tenant_id_is_ignored():
+    _, headers_a = login_as("admin_a")
+    _, headers_b = login_as("admin_b")
+
+    r = client.post("/api/vehicles/save", json={"plate": "34 TID 999", "tenant_id": 2}, headers=headers_a)
+    assert r.status_code == 200, r.text
+    assert len(client.get("/api/vehicles", headers=headers_a).json()) == 1
+    assert len(client.get("/api/vehicles", headers=headers_b).json()) == 0
+
+    created = _create_direct(headers_a, username="gizli_kullanici", tenant_id=2)
+    assert created.status_code == 200, created.text
+    assert all(u["username"] != "gizli_kullanici" for u in client.get("/api/users", headers=headers_b).json())
+
+
+# 15. TOKEN KURUMU ile İSTEK ADRESİ (x-tenant-slug) UYUŞMALI
+def test_token_must_match_requested_tenant_slug():
+    _, headers_a = login_as("admin_a")
+
+    ok = client.get("/api/tenants/current", headers={**headers_a, "x-tenant-slug": "firma_1"})
+    assert ok.status_code == 200 and ok.json()["slug"] == "firma_1"
+
+    mismatch = client.get("/api/tenants/current", headers={**headers_a, "x-tenant-slug": "firma_2"})
+    assert mismatch.status_code == 403
+
+
+# 16. STATİK KORUMA: ROUTER'LAR TENANT KAPSAMI DIŞINDA SORGU YAPAMAZ
+PRE_AUTH_FUNCTIONS = {"login", "refresh_session"}  # kimlik öncesi: kullanıcı/oturum token'dan çözülür
+
+
+def test_routers_never_query_outside_tenant_scope():
+    root = os.path.dirname(os.path.abspath(__file__))
+    offenders = []
+    for path in glob.glob(os.path.join(root, "routers", "*.py")):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+            if fn.name in PRE_AUTH_FUNCTIONS:
+                continue
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Attribute) and node.attr == "query"
+                        and isinstance(node.value, ast.Name) and node.value.id == "db"):
+                    offenders.append(f"{os.path.basename(path)}:{fn.name}")
+    assert offenders == [], f"Tenant kapsamı dışı db.query kullanımı: {offenders}"
+
+
+def test_routers_do_not_read_tenant_id_from_payload():
+    root = os.path.dirname(os.path.abspath(__file__))
+    pattern = re.compile(r'(data|payload|body)\.tenant_id|(payload|data)\.get\(\s*["\']tenant_id')
+    offenders = []
+    for path in glob.glob(os.path.join(root, "routers", "*.py")):
+        with open(path, encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                if pattern.search(line):
+                    offenders.append(f"{os.path.basename(path)}:{lineno}")
+    assert offenders == [], f"İstek gövdesinden tenant_id okunuyor: {offenders}"
