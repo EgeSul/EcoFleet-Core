@@ -9,7 +9,11 @@ services:
       ECOFLEET_DATABASE_PATH: /data/ecofleet.db
       ECOFLEET_BACKUP_DIR: /data/backups
       ECOFLEET_LOG_DIR: /data/logs
-      ECOFLEET_SECRET_KEY: ${ECOFLEET_SECRET_KEY:-change-me-in-production}
+      ECOFLEET_ENV: ${ECOFLEET_ENV:-production}
+      # Zorunlu: en az 32 karakter. Tanımsızsa 'docker compose up' başlamaz.
+      ECOFLEET_SECRET_KEY: ${ECOFLEET_SECRET_KEY:?ECOFLEET_SECRET_KEY tanimlanmali en az 32 karakter olmali}
+      # Opsiyonel: kurum açma (POST /api/tenants/onboard) için platform anahtarı. Boşsa uç nokta kapalıdır.
+      ECOFLEET_PLATFORM_KEY: ${ECOFLEET_PLATFORM_KEY:-}
       ECOFLEET_CORS_ORIGINS: ${ECOFLEET_CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5174,http://localhost:5174}
       ECOFLEET_BACKUP_INTERVAL_SECONDS: ${ECOFLEET_BACKUP_INTERVAL_SECONDS:-21600}
       ECOFLEET_BOOTSTRAP_KEY: ${ECOFLEET_BOOTSTRAP_KEY:-}

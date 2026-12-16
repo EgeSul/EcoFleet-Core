@@ -198,7 +198,9 @@ Yedekleme davranışı:
 | `ECOFLEET_DATABASE_PATH` | SQLite dosya yolu |
 | `ECOFLEET_BACKUP_DIR` | Yedek klasörü |
 | `ECOFLEET_BACKUP_INTERVAL_SECONDS` | Otomatik yedek aralığı |
-| `ECOFLEET_SECRET_KEY` | HMAC oturum imzalama anahtarı |
+| `ECOFLEET_ENV` | `production` ise güvenlik kontrolleri zorunlu olur (sır anahtarı, vb.) |
+| `ECOFLEET_SECRET_KEY` | HMAC oturum imzalama anahtarı (üretimde en az 32 karakter) |
+| `ECOFLEET_PLATFORM_KEY` | Kurum açma uç noktası (`POST /api/tenants/onboard`, `X-Platform-Key` başlığı) için anahtar. Boşsa uç nokta kapalıdır |
 | `ECOFLEET_CORS_ORIGINS` | Virgülle ayrılmış izinli frontend adresleri |
 
 ## API Oturumu
@@ -210,6 +212,8 @@ Authorization: Bearer <token>
 ```
 
 Üretimde `ECOFLEET_SECRET_KEY` güçlü ve gizli bir değerle tanımlanmalıdır. Anahtar değişirse mevcut oturumlar geçersiz olur.
+
+Kayıt (`POST /api/auth/register`) için kurum kodu zorunludur (`tenant_slug` gövdede, `x-tenant-slug` başlığında veya alt alan adında).
 
 ## Rol Matrisi
 

@@ -2,8 +2,7 @@ FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app \
-    PYTHONPATH=/app/EcoFleet.API
+    PYTHONPATH=/app:/app/EcoFleet.API
 
 WORKDIR /app
 
@@ -14,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py ./main.py
 COPY EcoFleet.API ./EcoFleet.API
+COPY services ./services
 
 RUN mkdir -p /app/logs /app/backups
 
