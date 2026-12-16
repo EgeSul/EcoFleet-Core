@@ -848,3 +848,62 @@ def test_integrity_checker_reports_violations_in_legacy_database(tmp_path):
     assert checker.main(["--url", f"sqlite:///{(tmp_path / 'legacy.db').as_posix()}"]) == 1
     assert checker.main(["--url", f"sqlite:///{(tmp_path / 'clean.db').as_posix()}"]) == 0
 
+
+# 18. ARAÇ SAYISAL ALANLARI: DOĞRULAMA, NORMALİZASYON VE TOPLU İÇE AKTARMA ATOMİKLİĞİ
+def test_vehicle_numeric_fields_are_validated_and_normalized():
+    _, headers_a = login_as("admin_a")
+
+    assert client.post("/api/vehicles/save", json={"plate": "34 SAY 1", "km": "-5"}, headers=headers_a).status_code == 400
+    assert client.post("/api/vehicles/save", json={"plate": "34 SAY 2", "km": "abc"}, headers=headers_a).status_code == 400
+    assert client.post("/api/vehicles/save", json={"plate": "34 SAY 3", "mtvAmount": "-1"}, headers=headers_a).status_code == 400
+
+    ok = client.post("/api/vehicles/save", json={"plate": "34 SAY 4", "km": "1.234,5"}, headers=headers_a)
+    assert ok.status_code == 200, ok.text
+    stored = [v for v in client.get("/api/vehicles", headers=headers_a).json() if v["plate"] == "34 SAY 4"][0]
+    assert stored["km"] == "1234.5"
+
+    empty = client.post("/api/vehicles/save", json={"plate": "34 SAY 5", "km": ""}, headers=headers_a)
+    assert empty.status_code == 200, empty.text
+
+
+def test_personnel_cannot_save_negative_km_on_assigned_vehicle():
+    _, headers_a = login_as("admin_a")
+    assert _create_direct(headers_a, username="personel_km").status_code == 200
+    vid = client.post(
+        "/api/vehicles/save",
+        json={"plate": "34 PRS 1", "responsible": "Personel X", "km": "100"},
+        headers=headers_a,
+    ).json()["vehicle"]["id"]
+
+    _, personel_headers = login_as("personel_km", "PersonelSifre123")
+    bad = client.post("/api/vehicles/save", json={"id": vid, "km": "-1"}, headers=personel_headers)
+    assert bad.status_code == 400
+    good = client.post("/api/vehicles/save", json={"id": vid, "km": "250"}, headers=personel_headers)
+    assert good.status_code == 200, good.text
+
+
+def test_bulk_import_rejects_whole_batch_on_one_invalid_row():
+    _, headers_a = login_as("admin_a")
+    bulk = client.post(
+        "/api/vehicles/bulk-upsert",
+        json={"rows": [{"plate": "34 BLK 1", "km": "100"}, {"plate": "34 BLK 2", "km": "-3"}]},
+        headers=headers_a,
+    )
+    assert bulk.status_code == 400
+    assert "2. satır" in bulk.json()["detail"]
+    # Hiçbir satır yazılmamış olmalı (atomiklik)
+    assert client.get("/api/vehicles", headers=headers_a).json() == []
+
+
+def test_legacy_invalid_km_value_does_not_crash_updates():
+    _, headers_a = login_as("admin_a")
+    vid = client.post("/api/vehicles/save", json={"plate": "34 ESK 9", "km": "10"}, headers=headers_a).json()["vehicle"]["id"]
+    db = TestingSessionLocal()
+    db.query(models.Vehicle).filter(models.Vehicle.id == vid).update({"km": "eski-bozuk-deger"})
+    db.commit()
+    db.close()
+
+    # Eski bozuk kayıt güncellenebilmeli (500 yerine geçerli bir yanıt)
+    resp = client.post("/api/vehicles/save", json={"id": vid, "plate": "34 ESK 9", "km": "20"}, headers=headers_a)
+    assert resp.status_code == 200, resp.text
+

@@ -9,8 +9,9 @@ from services.vehicle_service import VehicleService
 from core.scope import TenantScope
 from core.deps import get_current_user
 from core.helpers import (
-    PERSONNEL_ALLOWED_VEHICLE_KEYS, VEHICLE_KEYS, compute_dict_hash, format_display_plate,
-    normalize_name, normalize_plate, push_notification, record_daily_km_movement, save_audit,
+    PERSONNEL_ALLOWED_VEHICLE_KEYS, VEHICLE_KEYS, VEHICLE_NUMERIC_FIELDS, compute_dict_hash,
+    format_display_plate, normalize_name, normalize_plate, normalize_vehicle_numbers,
+    parse_non_negative_number, push_notification, record_daily_km_movement, save_audit, to_number,
 )
 from core.schemas import BulkVehiclesRequest
 
@@ -77,17 +78,19 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         if not is_responsible:
             raise HTTPException(status_code=403, detail="Bu aracın sorumlusu siz değilsiniz! Yalnızca zimmetli araçlarınızı düzenleyebilirsiniz.")
 
-        old_km = float(target.km or 0)
+        old_km = to_number(target.km)
         changes = []
         for k in PERSONNEL_ALLOWED_VEHICLE_KEYS:
             if k in payload:
                 new_val = str(payload.get(k, "") or "").strip()
+                if k in VEHICLE_NUMERIC_FIELDS:
+                    new_val = parse_non_negative_number(VEHICLE_NUMERIC_FIELDS[k], new_val)
                 old_val = str(getattr(target, k, "") or "").strip()
                 if new_val != old_val:
                     setattr(target, k, new_val)
                     changes.append(f"{k}: '{old_val}' -> '{new_val}'")
 
-        new_km = float(target.km or 0)
+        new_km = to_number(target.km)
         db.commit()
         if new_km > 0:
             record_daily_km_movement(db, tenant_id, target.plate, new_km, current_user["full_name"], baseline_km=old_km)
@@ -123,6 +126,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         raise HTTPException(status_code=400, detail=f"'{format_display_plate(raw_plate)}' plakası zaten kayıtlı!")
 
     clean_data = {k: str(payload.get(k, "") or "").strip() for k in VEHICLE_KEYS}
+    normalize_vehicle_numbers(clean_data)
     clean_data["plate"] = format_display_plate(raw_plate)
     if clean_data.get("vizeDate") and not clean_data.get("inspection"):
         clean_data["inspection"] = clean_data["vizeDate"]
@@ -130,14 +134,14 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
     new_hash = compute_dict_hash(clean_data)
 
     if target:
-        old_km = float(target.km or 0)
+        old_km = to_number(target.km)
         for k, val in clean_data.items():
             setattr(target, k, val)
         target.plate_norm = p_norm
         target.data_hash = new_hash
         db.commit()
 
-        new_km = float(clean_data.get("km") or 0)
+        new_km = to_number(clean_data.get("km"))
         if new_km > 0:
             record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=old_km)
 
@@ -163,7 +167,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         db.add(new_v)
         db.commit()
         db.refresh(new_v)
-        new_km = float(clean_data.get("km") or 0)
+        new_km = to_number(clean_data.get("km"))
         if new_km > 0:
             record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km)
         save_audit(db, tenant_id, current_user["full_name"], "ARAÇ_EKLENDİ", f"{clean_data['plate']} eklendi.")
@@ -180,6 +184,13 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
     seen = set()
 
     service = VehicleService(db=db, tenant_id=tenant_id)
+    for index, row in enumerate(data.rows, start=1):
+        probe = {k: str(row.get(k, "") or "").strip() for k in VEHICLE_KEYS}
+        try:
+            normalize_vehicle_numbers(probe)
+        except HTTPException as exc:
+            raise HTTPException(status_code=400, detail=f"{index}. satır: {exc.detail}")
+
     for row in data.rows:
         raw_plate = row.get("plate", "")
         p_norm = normalize_plate(raw_plate)
@@ -189,6 +200,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
         seen.add(p_norm)
 
         clean_data = {k: str(row.get(k, "") or "").strip() for k in VEHICLE_KEYS}
+        normalize_vehicle_numbers(clean_data)
         clean_data["plate"] = format_display_plate(raw_plate)
         row_hash = compute_dict_hash(clean_data)
 
@@ -197,12 +209,12 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
             if existing.data_hash == row_hash:
                 skipped += 1
                 continue
-            old_km = float(existing.km or 0)
+            old_km = to_number(existing.km)
             for k, val in clean_data.items():
                 if val != "": #SADECE DOLU OLANLARI GÜNCELLE, BOŞ OLANLARI ATLA
                     setattr(existing, k, val)
             existing.data_hash = compute_dict_hash({k: getattr(existing, k, "") for k in VEHICLE_KEYS})
-            new_km = float(existing.km or 0)
+            new_km = to_number(existing.km)
             if new_km > 0:
                 record_daily_km_movement(db, tenant_id, existing.plate, new_km, current_user["full_name"], baseline_km=old_km)
             updated += 1
@@ -214,7 +226,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
                 data_hash=row_hash,
             )
             db.add(new_v)
-            new_km = float(clean_data.get("km") or 0)
+            new_km = to_number(clean_data.get("km"))
             if new_km > 0:
                 record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km)
             added += 1

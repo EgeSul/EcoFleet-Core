@@ -1,8 +1,10 @@
 import hashlib
 import json
+import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 import models
 
@@ -22,6 +24,15 @@ VEHICLE_KEYS = [
 PERSONNEL_ALLOWED_VEHICLE_KEYS = {"km", "status", "garage", "tire", "note", "photo"}
 
 # Sistemde tanımlı tek roller (rol değerleri bu kümeyle sınırlıdır)
+# Sayısal tutulan araç alanları (veritabanında metin olarak saklanır, yazmadan önce doğrulanır)
+VEHICLE_NUMERIC_FIELDS = {
+    "km": "KM",
+    "mtvAmount": "MTV tutarı",
+    "purchasePrice": "Satın alma bedeli",
+    "monthlyRent": "Aylık kira",
+    "totalRent": "Toplam kira",
+}
+
 ALLOWED_ROLES = ("personel", "yetkili", "admin")
 
 def normalize_plate(plate: str) -> str:
@@ -133,3 +144,39 @@ def record_daily_km_movement(
         log.daily_km_diff = max(0.0, log.last_km - log.first_km)
         log.edit_count = (log.edit_count or 1) + 1
     db.commit()
+
+
+def to_number(raw) -> float:
+    """Kayıtlı bir değeri sayıya çevirir. Geçersiz (eski, bozuk) değerlerde 0 döner; istek 500 ile düşmez."""
+    try:
+        return float(str(raw or "0").strip().replace(",", "."))
+    except ValueError:
+        return 0.0
+
+
+def parse_non_negative_number(label: str, raw) -> str:
+    """Kullanıcı girdisini doğrular ve normalize eder. Boş değer olduğu gibi kalır; geçersiz veya negatif girdi 400 döner.
+
+    Türkçe biçimler kabul edilir: '1.234,5' ve '1234,5' -> 1234.5
+    """
+    text = str(raw or "").strip()
+    if text == "":
+        return ""
+    if "," in text and "." in text:
+        text = text.replace(".", "").replace(",", ".")
+    elif "," in text:
+        text = text.replace(",", ".")
+    try:
+        value = float(text)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{label} sayısal olmalıdır!")
+    if not math.isfinite(value) or value < 0:
+        raise HTTPException(status_code=400, detail=f"{label} negatif veya geçersiz olamaz!")
+    return str(int(value)) if value.is_integer() else repr(value)
+
+
+def normalize_vehicle_numbers(data: Dict[str, Any]) -> None:
+    """Sayısal araç alanlarını yerinde doğrular ve normalize eder."""
+    for field, label in VEHICLE_NUMERIC_FIELDS.items():
+        if field in data:
+            data[field] = parse_non_negative_number(label, data[field])

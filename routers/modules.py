@@ -13,6 +13,7 @@ from core.scope import TenantScope
 from core.deps import get_current_user
 from core.helpers import (
     compute_dict_hash, format_display_plate, normalize_plate, push_notification, record_daily_km_movement,
+    to_number,
 )
 from core.schemas import BulkModuleRequest, ModuleRecordRequest
 
@@ -65,7 +66,7 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
         vehicle_service = VehicleService(db=db, tenant_id=tenant_id)
         v = vehicle_service.get_vehicle_by_plate(normalize_plate(plate))
         if v:
-            old_km = float(v.km or 0)
+            old_km = to_number(v.km)
             candidates = [
                 data.record.get("İlk KM"), data.record.get("Son KM"),
                 data.record.get("Arıza KM"), data.record.get("Çözüm KM"),
@@ -76,7 +77,7 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
                     num = float(c_val or 0)
                     if num > 0:
                         record_daily_km_movement(db, tenant_id, v.plate, num, current_user["full_name"], baseline_km=old_km)
-                        if num > float(v.km or 0):
+                        if num > to_number(v.km):
                             v.km = str(int(num))
                 except ValueError:
                     pass
