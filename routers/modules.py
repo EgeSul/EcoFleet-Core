@@ -1,8 +1,8 @@
 import json
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Optional, Any, Dict, List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 import models
@@ -14,8 +14,7 @@ from core.permissions import (
     MODULE_BULK_IMPORT, MODULE_CREATE, MODULE_DELETE, MODULE_READ, require_permission,
 )
 from core.helpers import (
-    compute_dict_hash, format_display_plate, normalize_plate, push_notification, record_daily_km_movement,
-    to_number,
+    compute_dict_hash, format_display_plate, normalize_plate, paginate, push_notification, record_daily_km_movement, to_number,
 )
 from core.schemas import BulkModuleRequest, ModuleRecordRequest
 
@@ -24,9 +23,19 @@ router = APIRouter()
 
 # --- 4. OPERASYONEL MODÜLLER (ARIZA, YAKIT, MUAYENE, KAZA VB.) ---
 @router.get("/api/modules")
-def get_all_module_records(current_user: dict = Depends(require_permission(MODULE_READ)), db: Session = Depends(get_db)):
-    module_service = ModuleService(db=db, tenant_id=current_user["tenant_id"])
-    rows = module_service.list_records()
+def get_all_module_records(
+    response: Response,
+    module_key: Optional[str] = Query(None),
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(require_permission(MODULE_READ)),
+    db: Session = Depends(get_db),
+):
+    scope = TenantScope(db, current_user["tenant_id"])
+    query = scope.query(models.ModuleRecord)
+    if module_key:
+        query = query.filter(models.ModuleRecord.module_key == module_key)
+    rows = paginate(query.order_by(models.ModuleRecord.id.desc()), response, limit, offset)
     grouped: Dict[str, List[Dict[str, Any]]] = {
         "faults": [], "maintenance": [], "tires_battery": [], "insurance": [],
         "inspection": [], "accidents": [], "assignments": [], "usage": [], "fuel": [], "purchases": []
@@ -78,7 +87,7 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
                 try:
                     num = float(c_val or 0)
                     if num > 0:
-                        record_daily_km_movement(db, tenant_id, v.plate, num, current_user["full_name"], baseline_km=old_km)
+                        record_daily_km_movement(db, tenant_id, v.plate, num, current_user["full_name"], baseline_km=old_km, commit=False)
                         if num > to_number(v.km):
                             v.km = str(int(num))
                 except ValueError:

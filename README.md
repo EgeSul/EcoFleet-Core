@@ -231,6 +231,17 @@ Parola ve giriş koruması:
 - Parola sıfırlama: `POST /api/auth/password-reset/request` (her durumda aynı yanıt) ve `POST /api/auth/password-reset/confirm`. Bağlantı 30 dakika geçerli, tek kullanımlık; SMTP (`SMTP_HOST` ...) yoksa geliştirmede sunucu logunda, üretimde gönderim başarısız sayılır.
  Oturumlar `GET /api/auth/sessions` ile listelenir, `DELETE /api/auth/sessions/{id}` ile tek tek kapatılır.
 
+Şema değişiklikleri Alembic ile yönetilir. Uygulamayı başlatmadan önce:
+
+```powershell
+python scripts/migrate.py
+python scripts/migrate.py --check
+```
+
+- `scripts/migrate.py` bekleyen migration'ları uygular. Sürümsüz bir mevcut kurulum, şeması taban sürümle uyuşuyorsa `0001_baseline` olarak işaretlenir; kolon/tablo/kısıt sapması varsa hiçbir değişiklik yapılmaz ve sapmalar raporlanır.
+- `--to REVISION` ile belirli sürüme gidilir; geri almak için `--allow-downgrade` gerekir.
+- Liste uçları `limit` ve `offset` kabul eder (en fazla 5000); toplam kayıt sayısı `X-Total-Count` başlığında döner. Varsayılanlar: günlük KM 500, bildirim 200, denetim 250; diğer uçlarda sınır yoktur.
+
 Mevcut bir veritabanını yeni bütünlük kurallarına karşı denetlemek için (ihlal varsa çıkış kodu 1 döner):
 
 ```powershell

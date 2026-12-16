@@ -47,6 +47,8 @@ class User(Base):
         ),
         CheckConstraint(_in_clause("role", USER_ROLES), name="ck_user_role"),
         CheckConstraint(_in_clause("approval_status", APPROVAL_STATUSES), name="ck_user_approval_status"),
+        # Sorgu deseni: kurum içinde onay durumuna göre koltuk sayımı ve listeleme
+        Index("ix_users_tenant_approval", "tenant_id", "approval_status"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -77,6 +79,8 @@ class Vehicle(Base):
     __tablename__ = "vehicles"
     __table_args__ = (
         UniqueConstraint("tenant_id", "plate_norm", name="uq_vehicle_tenant_plate_norm"),
+        # Sorgu deseni: kurumun araçlarını yeniden eskiye listeleme (sayfalama için)
+        Index("ix_vehicles_tenant_id_id", "tenant_id", "id"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -148,6 +152,7 @@ class DailyKmLog(Base):
         CheckConstraint("daily_km_diff >= 0", name="ck_daily_km_diff_nonneg"),
         CheckConstraint("last_km >= first_km", name="ck_daily_km_order"),
         CheckConstraint("edit_count >= 1", name="ck_daily_km_edit_count"),
+        Index("ix_daily_km_tenant_id_id", "tenant_id", "id"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -169,6 +174,8 @@ class ModuleRecord(Base):
     __tablename__ = "module_records"
     __table_args__ = (
         UniqueConstraint("tenant_id", "module_key", "row_hash", name="uq_module_tenant_key_hash"),
+        # Sorgu deseni: kurum + modül türü, en yeni kayıtlar önce
+        Index("ix_module_records_tenant_key_id", "tenant_id", "module_key", "id"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -213,6 +220,9 @@ class FuelRecord(Base):
 # 5. YETKİLİ BİLDİRİM & RAPOR GÜNCELLEME MERKEZİ (OKUNDU / OKUNMADI TİKLİ)
 class NotificationLog(Base):
     __tablename__ = "notifications"
+    __table_args__ = (
+        Index("ix_notifications_tenant_id_id", "tenant_id", "id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
@@ -231,6 +241,9 @@ class NotificationLog(Base):
 # 6. SİSTEM DENETİM İZİ (AUDIT LOG)
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_tenant_id_id", "tenant_id", "id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
@@ -250,6 +263,7 @@ class UserSession(Base):
         ),
         CheckConstraint("expires_at > created_at", name="ck_session_expiry_after_creation"),
         CheckConstraint("absolute_expires_at > created_at", name="ck_session_absolute_after_creation"),
+        Index("ix_user_sessions_tenant_user", "tenant_id", "user_id"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)

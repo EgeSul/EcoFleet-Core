@@ -1,6 +1,8 @@
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 import models
@@ -11,10 +13,7 @@ from core.permissions import (
     DAILY_KM_READ, VEHICLE_CREATE, VEHICLE_DELETE, VEHICLE_READ, VEHICLE_UPDATE, VEHICLE_UPDATE_OWN_FIELDS, ensure_permission, has_permission, require_any_permission, require_permission,
 )
 from core.helpers import (
-    PERSONNEL_ALLOWED_VEHICLE_KEYS, VEHICLE_KEYS, VEHICLE_NUMERIC_FIELDS, compute_dict_hash,
-    format_display_plate, normalize_name, normalize_plate, normalize_vehicle_numbers,
-    enforce_vehicle_quota, parse_non_negative_number, push_notification, record_daily_km_movement,
-    save_audit, to_number,
+    PERSONNEL_ALLOWED_VEHICLE_KEYS, VEHICLE_KEYS, VEHICLE_NUMERIC_FIELDS, compute_dict_hash, enforce_vehicle_quota, format_display_plate, normalize_name, normalize_plate, normalize_vehicle_numbers, paginate, parse_non_negative_number, push_notification, record_daily_km_movement, save_audit, to_number,
 )
 from core.schemas import BulkVehiclesRequest
 
@@ -30,16 +29,28 @@ def vehicle_to_dict(v: models.Vehicle) -> Dict[str, Any]:
 
 
 @router.get("/api/vehicles")
-def get_vehicles(current_user: dict = Depends(require_permission(VEHICLE_READ)), db: Session = Depends(get_db)):
-    service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
-    rows = service.list_vehicles()
+def get_vehicles(
+    response: Response,
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(require_permission(VEHICLE_READ)),
+    db: Session = Depends(get_db),
+):
+    query = TenantScope(db, current_user["tenant_id"]).query(models.Vehicle).order_by(models.Vehicle.id.desc())
+    rows = paginate(query, response, limit, offset)
     return [vehicle_to_dict(r) for r in rows]
 
 
 @router.get("/api/daily-km")
-def get_daily_km_logs(current_user: dict = Depends(require_permission(DAILY_KM_READ)), db: Session = Depends(get_db)):
-    service = VehicleService(db=db, tenant_id=current_user["tenant_id"])
-    rows = service.list_daily_km_logs(limit=500)
+def get_daily_km_logs(
+    response: Response,
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(require_permission(DAILY_KM_READ)),
+    db: Session = Depends(get_db),
+):
+    query = TenantScope(db, current_user["tenant_id"]).query(models.DailyKmLog).order_by(models.DailyKmLog.id.desc())
+    rows = paginate(query, response, limit, offset, default_limit=500)
     return [
         {
             "id": r.id,
@@ -228,7 +239,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
             existing.data_hash = compute_dict_hash({k: getattr(existing, k, "") for k in VEHICLE_KEYS})
             new_km = to_number(existing.km)
             if new_km > 0:
-                record_daily_km_movement(db, tenant_id, existing.plate, new_km, current_user["full_name"], baseline_km=old_km)
+                record_daily_km_movement(db, tenant_id, existing.plate, new_km, current_user["full_name"], baseline_km=old_km, commit=False)
             updated += 1
         else:
             new_v = models.Vehicle(
@@ -240,7 +251,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
             db.add(new_v)
             new_km = to_number(clean_data.get("km"))
             if new_km > 0:
-                record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km)
+                record_daily_km_movement(db, tenant_id, clean_data["plate"], new_km, current_user["full_name"], baseline_km=new_km, commit=False)
             added += 1
 
     db.commit()

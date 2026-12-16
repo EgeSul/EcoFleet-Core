@@ -4,7 +4,7 @@ import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.orm import Session
 
 import models
@@ -61,7 +61,15 @@ def compute_dict_hash(data: Dict[str, Any], ignore_keys: Optional[List[str]] = N
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def save_audit(db: Session, tenant_id: int, user: str, action: str, details: str):
+def _finish(db: Session, commit: bool) -> None:
+    """commit=True: işlemi kapatır. commit=False: yalnızca gönderir (aynı istekteki sonraki sorgular görür)."""
+    if commit:
+        db.commit()
+    else:
+        db.flush()
+
+
+def save_audit(db: Session, tenant_id: int, user: str, action: str, details: str, commit: bool = True):
     log = models.AuditLog(
         tenant_id=tenant_id,
         timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -70,7 +78,7 @@ def save_audit(db: Session, tenant_id: int, user: str, action: str, details: str
         details=details,
     )
     db.add(log)
-    db.commit()
+    _finish(db, commit)
 
 
 def push_notification(
@@ -82,6 +90,7 @@ def push_notification(
     title: str,
     details: str,
     plate: str = "",
+    commit: bool = True,
 ):
     notif = models.NotificationLog(
         tenant_id=tenant_id,
@@ -95,7 +104,7 @@ def push_notification(
         is_read=False,
     )
     db.add(notif)
-    db.commit()
+    _finish(db, commit)
 
 
 def record_daily_km_movement(
@@ -105,6 +114,7 @@ def record_daily_km_movement(
     km_val: float,
     editor_name: str,
     baseline_km: Optional[float] = None,
+    commit: bool = True,
 ):
     """Gün içerisinde yapılan ilk KM ve son KM düzenlemesini takip eder ve günlük farkı hesaplar."""
     if km_val <= 0:
@@ -146,7 +156,7 @@ def record_daily_km_movement(
         log.last_editor = editor_name
         log.daily_km_diff = max(0.0, log.last_km - log.first_km)
         log.edit_count = (log.edit_count or 1) + 1
-    db.commit()
+    _finish(db, commit)
 
 
 def to_number(raw) -> float:
@@ -233,3 +243,18 @@ def revoke_user_sessions(db: Session, tenant_id: int, user_id: int) -> int:
         .filter(models.UserSession.user_id == user_id, models.UserSession.revoked_at.is_(None))
         .update({"revoked_at": datetime.utcnow()}, synchronize_session=False)
     )
+
+
+def paginate(query, response: Response, limit, offset: int, default_limit=None) -> list:
+    """Sıralı bir sorguyu sayfalar. Toplam kayıt sayısı X-Total-Count başlığında döner.
+
+    limit verilmezse default_limit uygulanır (None: sınırsız). Üst sınır 5000'dir.
+    """
+    total = query.order_by(None).count()
+    response.headers["X-Total-Count"] = str(total)
+    effective = limit if limit is not None else default_limit
+    if offset:
+        query = query.offset(offset)
+    if effective is not None:
+        query = query.limit(effective)
+    return query.all()

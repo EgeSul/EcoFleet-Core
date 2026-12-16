@@ -11,13 +11,13 @@ from sqlalchemy.exc import IntegrityError
 
 # EcoFleet.API yolu, models/database'i kullanan modüllerden ÖNCE eklenmelidir
 sys.path.append(os.path.abspath("./EcoFleet.API"))
-from database import engine, backup_database
+from database import backup_database
 import models
 from core.config import BACKUP_DIR, BACKUP_INTERVAL_SECONDS
 from core.security import hash_password, verify_password  # noqa: F401 (geriye dönük uyumluluk)
 from routers import admin, auth, modules, notifications, platform, tenants, users, vehicles
 
-models.Base.metadata.create_all(bind=engine)
+# Şema artık migration ile yönetilir: python scripts/migrate.py
 
 for folder in ["logs", "backups"]:
     os.makedirs(folder, exist_ok=True)

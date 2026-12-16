@@ -1,10 +1,13 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 import models
 from database import get_db
+from core.helpers import paginate
 from core.scope import TenantScope
 from core.permissions import (
     NOTIFICATION_MANAGE, NOTIFICATION_READ, require_permission,
@@ -15,15 +18,16 @@ router = APIRouter()
 
 # --- 5. OKUNDU / OKUNMADI TİKLİ BİLDİRİM MERKEZİ ENDPOINTLERİ ---
 @router.get("/api/notifications")
-def get_notifications(current_user: dict = Depends(require_permission(NOTIFICATION_READ)), db: Session = Depends(get_db)):
+def get_notifications(
+    response: Response,
+    limit: Optional[int] = Query(None, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(require_permission(NOTIFICATION_READ)),
+    db: Session = Depends(get_db),
+):
     scope = TenantScope(db, current_user["tenant_id"])
-    rows = (
-        scope.query(models.NotificationLog)
-        .filter(models.NotificationLog.tenant_id == current_user["tenant_id"])
-        .order_by(models.NotificationLog.id.desc())
-        .limit(200)
-        .all()
-    )
+    query = scope.query(models.NotificationLog).order_by(models.NotificationLog.id.desc())
+    rows = paginate(query, response, limit, offset, default_limit=200)
     return [
         {
             "id": r.id,
