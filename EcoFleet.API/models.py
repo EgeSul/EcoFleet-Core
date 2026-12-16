@@ -249,6 +249,7 @@ class UserSession(Base):
             ["user_id", "tenant_id"], ["users.id", "users.tenant_id"], name="fk_session_user_same_tenant",
         ),
         CheckConstraint("expires_at > created_at", name="ck_session_expiry_after_creation"),
+        CheckConstraint("absolute_expires_at > created_at", name="ck_session_absolute_after_creation"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -258,7 +259,10 @@ class UserSession(Base):
     ip_address = Column(String, default="")
     user_agent = Column(String, default="")
     created_at = Column(DateTime, nullable=False)
-    expires_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)  # Hareketsizlik süresi sonu (her kullanımda uzar)
+    absolute_expires_at = Column(DateTime, nullable=False)  # Mutlak ömür sonu (yenilemelerle UZAMAZ)
+    last_used_at = Column(DateTime, nullable=False)
+    previous_refresh_hash = Column(String, nullable=True, index=True, default=None)  # Yeniden kullanım tespiti
     revoked_at = Column(DateTime, nullable=True, default=None)
 
 

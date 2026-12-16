@@ -121,6 +121,11 @@ def setup_clean_db():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _relaxed_session_limit(monkeypatch):
+    monkeypatch.setattr(app_config, "MAX_ACTIVE_SESSIONS", 1000)
+
+
 def login_as(username: str, password: str = "GucluSifre123"):
     resp = client.post("/api/auth/login", json={"identifier": username, "password": password})
     assert resp.status_code == 200, resp.text
@@ -226,12 +231,14 @@ def test_refresh_rotation_logout_and_password_change():
     new_refresh = ref_resp.json()["refresh_token"]
     assert new_refresh != old_refresh
 
-    # Eski refresh token tekrar kullanılmaya çalışılırsa 401 dönmeli (Token Rotation)
+    # Eski refresh token tekrar kullanılırsa 401 döner ve oturum kapanır (çalınma tespiti, Faz 6)
     reuse_resp = client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
     assert reuse_resp.status_code == 401
-
-    # Logout sonrası aktif access token anında düşmeli
     new_headers = {"Authorization": f"Bearer {new_access}"}
+    assert client.get("/api/vehicles", headers=new_headers).status_code == 401
+
+    # Logout sonrası aktif access token anında düşmeli (yeni oturumla)
+    _, new_headers = login_as("admin_a")
     assert client.post("/api/auth/logout", headers=new_headers).status_code == 200
     assert client.get("/api/vehicles", headers=new_headers).status_code == 401
 
@@ -781,7 +788,8 @@ def test_session_must_belong_to_the_same_tenant_as_its_user():
     def session(tenant_id, token):
         return models.UserSession(
             tenant_id=tenant_id, user_id=admin_a_id, refresh_token_hash=token,
-            created_at=now, expires_at=now + timedelta(days=1),
+            created_at=now, last_used_at=now, expires_at=now + timedelta(days=1),
+            absolute_expires_at=now + timedelta(days=30),
         )
 
     # Kullanıcının kendi kurumuna ait oturum: kabul
@@ -797,7 +805,7 @@ def test_session_expiry_must_be_after_creation():
     now = datetime.utcnow()
     _expect_violation(models.UserSession(
         tenant_id=1, user_id=admin_a_id, refresh_token_hash="tok-expired",
-        created_at=now, expires_at=now,
+        created_at=now, last_used_at=now, expires_at=now, absolute_expires_at=now + timedelta(days=30),
     ))
 
 
@@ -1334,7 +1342,7 @@ def _route_permission_calls(dependant):
         yield from _route_permission_calls(sub)
 
 
-SELF_SERVICE_ENDPOINTS = {"logout", "logout_all_devices", "change_password"}  # yalnızca kendi oturumu/hesabı
+SELF_SERVICE_ENDPOINTS = {"logout", "logout_all_devices", "change_password", "list_sessions", "revoke_session"}  # yalnızca kendi oturumu/hesabı
 PUBLIC_ENDPOINTS = {"login", "refresh_session", "register_account", "accept_invitation",
                     "resolve_tenant_public", "onboard_tenant"}  # kimlik öncesi veya platform anahtarı
 
@@ -1371,4 +1379,109 @@ def test_permission_matrix_document_matches_code():
     with open(os.path.join(root, "docs", "YETKI_MATRISI.md"), encoding="utf-8") as handle:
         documented = handle.read().replace("\r\n", "\n")
     assert documented == perms.render_matrix_markdown(), "docs/YETKI_MATRISI.md kodla uyuşmuyor; yeniden üretin."
+
+
+# 22. FAZ 6: SaaS OTURUM SİSTEMİ (yeniden kullanım tespiti, hareketsizlik, mutlak ömür, oturum listesi, sınır)
+def _bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _session_row_by_refresh(raw_refresh):
+    db = TestingSessionLocal()
+    row = db.query(models.UserSession).filter(models.UserSession.refresh_token_hash == hash_token(raw_refresh)).first()
+    result = (row.id, row.absolute_expires_at, row.expires_at, row.last_used_at, row.created_at) if row else None
+    db.close()
+    return result
+
+
+def _age_sessions(**fields):
+    db = TestingSessionLocal()
+    db.query(models.UserSession).update(fields, synchronize_session=False)
+    db.commit()
+    db.close()
+
+
+def test_refresh_reuse_detection_revokes_the_whole_session():
+    first = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    rotated = client.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]})
+    assert rotated.status_code == 200
+    # Çalınmış eski token tekrar kullanılır
+    replay = client.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]})
+    assert replay.status_code == 401 and "güvenlik" in replay.json()["detail"]
+    # Meşru sahibin yeni token'ları da artık geçersiz
+    assert client.post("/api/auth/refresh", json={"refresh_token": rotated.json()["refresh_token"]}).status_code == 401
+    assert client.get("/api/vehicles", headers=_bearer(rotated.json()["access_token"])).status_code == 401
+    # Aynı kullanıcının ayrı bir oturumu etkilenmez
+    other = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    assert client.get("/api/vehicles", headers=_bearer(other["access_token"])).status_code == 200
+
+
+def test_idle_timeout_ends_session_without_activity():
+    login = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    now = datetime.utcnow()
+    _age_sessions(created_at=now - timedelta(days=2), last_used_at=now - timedelta(hours=13),
+                  expires_at=now - timedelta(minutes=1))
+    assert client.post("/api/auth/refresh", json={"refresh_token": login["refresh_token"]}).status_code == 401
+    assert client.get("/api/vehicles", headers=_bearer(login["access_token"])).status_code == 401
+
+
+def test_absolute_lifetime_is_not_extended_by_refresh():
+    login = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    now = datetime.utcnow()
+    _age_sessions(created_at=now - timedelta(days=5), absolute_expires_at=now + timedelta(days=1))
+    before_absolute = _session_row_by_refresh(login["refresh_token"])[1]
+
+    refreshed = client.post("/api/auth/refresh", json={"refresh_token": login["refresh_token"]})
+    assert refreshed.status_code == 200
+    after_absolute = _session_row_by_refresh(refreshed.json()["refresh_token"])[1]
+    assert after_absolute == before_absolute  # yenileme mutlak ömrü uzatmaz
+
+    # Mutlak ömür dolunca, hareketsizlik süresi geçerli olsa bile oturum biter
+    _age_sessions(created_at=now - timedelta(days=40), absolute_expires_at=now - timedelta(minutes=1))
+    assert client.post("/api/auth/refresh", json={"refresh_token": refreshed.json()["refresh_token"]}).status_code == 401
+    assert client.get("/api/vehicles", headers=_bearer(refreshed.json()["access_token"])).status_code == 401
+
+
+def test_session_list_shows_devices_and_revokes_only_own_sessions():
+    a = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    b = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    listing = client.get("/api/auth/sessions", headers=_bearer(a["access_token"])).json()
+    assert len(listing) >= 2
+    assert sum(1 for item in listing if item["is_current"]) == 1
+    b_session_id = _session_row_by_refresh(b["refresh_token"])[0]
+
+    # Başka kullanıcının oturumu kapatılamaz (404)
+    admin_b = client.post("/api/auth/login", json={"identifier": "admin_b", "password": "GucluSifre123"}).json()
+    b_user_session = _session_row_by_refresh(admin_b["refresh_token"])[0]
+    assert client.delete(f"/api/auth/sessions/{b_user_session}", headers=_bearer(a["access_token"])).status_code == 404
+
+    assert client.delete(f"/api/auth/sessions/{b_session_id}", headers=_bearer(a["access_token"])).status_code == 200
+    assert client.get("/api/vehicles", headers=_bearer(b["access_token"])).status_code == 401
+    assert client.get("/api/vehicles", headers=_bearer(a["access_token"])).status_code == 200
+
+
+def test_concurrent_session_limit_evicts_the_oldest_session(monkeypatch):
+    monkeypatch.setattr(app_config, "MAX_ACTIVE_SESSIONS", 2)
+    s1 = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    s2 = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    s3 = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    assert client.get("/api/vehicles", headers=_bearer(s1["access_token"])).status_code == 401
+    assert client.get("/api/vehicles", headers=_bearer(s2["access_token"])).status_code == 200
+    assert client.get("/api/vehicles", headers=_bearer(s3["access_token"])).status_code == 200
+    db = TestingSessionLocal()
+    active = db.query(models.UserSession).filter(models.UserSession.revoked_at.is_(None)).count()
+    db.close()
+    assert active == 2
+
+
+def test_activity_extends_idle_deadline_with_throttled_writes():
+    login = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"}).json()
+    now = datetime.utcnow()
+    _age_sessions(created_at=now - timedelta(days=1), last_used_at=now - timedelta(minutes=10),
+                  expires_at=now + timedelta(hours=1))
+    before = _session_row_by_refresh(login["refresh_token"])
+    assert client.get("/api/vehicles", headers=_bearer(login["access_token"])).status_code == 200
+    after = _session_row_by_refresh(login["refresh_token"])
+    assert after[3] > before[3]  # last_used_at güncellendi
+    assert after[2] > before[2]  # hareketsizlik süresi uzadı
 

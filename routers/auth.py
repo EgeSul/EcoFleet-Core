@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 import models
 from database import get_db
 from services.tenant_service import TenantService
-from core.config import REFRESH_TOKEN_EXPIRE_DAYS
+from core import config as app_config
+from core.deps import touch_session
 from core.scope import TenantScope
 from core.deps import create_user_session, get_current_user
 from core.helpers import enforce_user_seat, push_notification, save_audit
@@ -112,13 +113,27 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
 @router.post("/api/auth/refresh")
 def refresh_session(data: RefreshRequest, db: Session = Depends(get_db)):
+    now = datetime.utcnow()
     token_hash = hash_token(data.refresh_token.strip())
     session = db.query(models.UserSession).filter(
         models.UserSession.refresh_token_hash == token_hash,
         models.UserSession.revoked_at.is_(None),
-        models.UserSession.expires_at > datetime.utcnow(),
+        models.UserSession.expires_at > now,
+        models.UserSession.absolute_expires_at > now,
     ).first()
     if not session:
+        # Daha önce döndürülmüş bir refresh token geri geldiyse: çalınma belirtisi, oturum tamamen kapatılır
+        reused = db.query(models.UserSession).filter(
+            models.UserSession.previous_refresh_hash == token_hash,
+            models.UserSession.revoked_at.is_(None),
+        ).first()
+        if reused:
+            reused.revoked_at = now
+            owner = db.query(models.User).filter(models.User.id == reused.user_id).first()
+            db.commit()
+            save_audit(db, reused.tenant_id, owner.full_name if owner else "bilinmeyen", "YENIDEN_KULLANIM_TESPITI",
+                       f"Oturum #{reused.id} eski yenileme anahtarıyla tekrar kullanıldı; oturum kapatıldı.")
+            raise HTTPException(status_code=401, detail="Yenileme anahtarı yeniden kullanıldı; güvenlik nedeniyle oturum kapatıldı.")
         raise HTTPException(status_code=401, detail="Yenileme anahtarı geçersiz veya süresi dolmuş!")
 
     user = db.query(models.User).filter(
@@ -132,10 +147,12 @@ def refresh_session(data: RefreshRequest, db: Session = Depends(get_db)):
     if not tenant or not tenant.is_active:
         raise HTTPException(status_code=403, detail="Kurum hesabınız aktif değil veya dondurulmuştur!")
 
-    # Token Rotation: Eski refresh token tek kullanımlıktır, yenisiyle değiştirilir
+    # Döndürme: eski hash yeniden kullanım tespiti için saklanır; mutlak ömür UZATILMAZ
     new_refresh = secrets.token_urlsafe(48)
+    session.previous_refresh_hash = session.refresh_token_hash
     session.refresh_token_hash = hash_token(new_refresh)
-    session.expires_at = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    session.last_used_at = now
+    session.expires_at = min(now + timedelta(hours=app_config.SESSION_IDLE_HOURS), session.absolute_expires_at)
     db.commit()
 
     new_access = create_access_token(user.id, user.tenant_id, session.id)
@@ -332,3 +349,42 @@ def accept_invitation(data: InvitationAccept, db: Session = Depends(get_db)):
     db.commit()
     save_audit(db, invitation.tenant_id, user.full_name, "DAVET_KABUL_EDILDI", f"'{uname}' davet ile hesap oluşturdu.")
     return {"message": "Hesabınız oluşturuldu. Giriş yapabilirsiniz."}
+
+
+@router.get("/api/auth/sessions")
+def list_sessions(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Kullanıcının kendi açık oturumları (cihaz bilgisi ve son kullanım)."""
+    now = datetime.utcnow()
+    rows = TenantScope(db, current_user["tenant_id"]).query(models.UserSession).filter(
+        models.UserSession.user_id == current_user["id"],
+        models.UserSession.revoked_at.is_(None),
+        models.UserSession.expires_at > now,
+        models.UserSession.absolute_expires_at > now,
+    ).order_by(models.UserSession.last_used_at.desc()).all()
+    return [
+        {
+            "id": row.id,
+            "ip_address": row.ip_address,
+            "user_agent": row.user_agent,
+            "created_at": row.created_at.isoformat(),
+            "last_used_at": row.last_used_at.isoformat(),
+            "is_current": row.id == current_user["session_id"],
+        }
+        for row in rows
+    ]
+
+
+@router.delete("/api/auth/sessions/{session_id}")
+def revoke_session(session_id: int, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Yalnızca kendi oturumlarını kapatabilir; başkasının oturumu 404 döner."""
+    session = TenantScope(db, current_user["tenant_id"]).query(models.UserSession).filter(
+        models.UserSession.id == session_id,
+        models.UserSession.user_id == current_user["id"],
+        models.UserSession.revoked_at.is_(None),
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Oturum bulunamadı!")
+    session.revoked_at = datetime.utcnow()
+    db.commit()
+    save_audit(db, current_user["tenant_id"], current_user["full_name"], "OTURUM_KAPATILDI", f"Oturum #{session_id} kapatıldı.")
+    return {"message": "Seçilen oturum kapatıldı."}

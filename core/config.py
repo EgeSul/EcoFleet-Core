@@ -19,10 +19,15 @@ elif not _secret:
 SECRET_KEY = _secret.encode("utf-8")
 
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ECOFLEET_ACCESS_EXPIRE_MIN", "15"))
-REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("ECOFLEET_REFRESH_EXPIRE_DAYS", "7"))
 
 BACKUP_DIR = os.getenv("ECOFLEET_BACKUP_DIR", os.path.abspath("./backups"))
 BACKUP_INTERVAL_SECONDS = int(os.getenv("ECOFLEET_BACKUP_INTERVAL_SECONDS", str(6 * 60 * 60)))
+
+# Oturum politikası
+SESSION_IDLE_HOURS = int(os.getenv("ECOFLEET_SESSION_IDLE_HOURS", "12"))  # Bu süre kullanılmazsa oturum biter
+SESSION_ABSOLUTE_DAYS = int(os.getenv("ECOFLEET_SESSION_ABSOLUTE_DAYS", "30"))  # Mutlak ömür; yenilemeyle uzamaz
+MAX_ACTIVE_SESSIONS = int(os.getenv("ECOFLEET_MAX_ACTIVE_SESSIONS", "10"))  # Kullanıcı başına eşzamanlı oturum
+SESSION_TOUCH_SECONDS = 300  # Son kullanım bu aralıktan sık veritabanına yazılmaz
 
 # Arşivlenen kurumun kalıcı silinmeden önce beklemesi gereken gün sayısı
 PURGE_RETENTION_DAYS = int(os.getenv("ECOFLEET_PURGE_RETENTION_DAYS", "30"))
