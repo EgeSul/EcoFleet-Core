@@ -70,6 +70,19 @@
               <option value="HAS_FAULT">🚨 Arıza Kaydı Olan Araçlar</option>
             </select>
           </div>
+          <div class="form-group">
+            <label>Araç Sınıfı</label>
+            <select v-model="advQuery.category">
+              <option value="">Tüm Araç Sınıfları</option>
+              <option value="Ağır Vasıta">Ağır Vasıta</option>
+              <option value="Kamyon">Kamyon</option>
+              <option value="Kepçe">Kepçe / İş Makinesi</option>
+              <option value="SUV">SUV</option>
+              <option value="Sedan">Sedan</option>
+              <option value="Panelvan">Panelvan</option>
+              <option value="Kamyonet">Kamyonet</option>
+            </select>
+          </div>
         </div>
       </div>
     </div>
@@ -167,7 +180,8 @@ const advQuery = reactive({
   faultCategory: '',
   minKm: '',
   maxKm: '',
-  legalFilter: ''
+  legalFilter: '',
+  category: ''
 });
 
 const uniqueUnits = computed(() => {
@@ -186,6 +200,7 @@ const resetAdvancedQuery = () => {
   advQuery.minKm = '';
   advQuery.maxKm = '';
   advQuery.legalFilter = '';
+  advQuery.category = '';
 };
 
 const inDateRange = (dateVal) => {
@@ -282,6 +297,7 @@ const advancedQueryResults = computed(() => {
       const hasCat = (props.moduleRecords.faults || []).some(f => normalizePlateStr(f['Plaka']) === normalizePlateStr(v.plate) && f['Arıza Kategorisi'] === advQuery.faultCategory);
       if (!hasCat) return false;
     }
+    if (advQuery.category && String(v.vehicle_category || '').toLowerCase() !== advQuery.category.toLowerCase()) return false;
     return true;
   }).map(v => ({
     "Plaka": v.plate, "Mülkiyet": v.ownership, "Birim": v.unit, "Sorumlu": v.responsible,

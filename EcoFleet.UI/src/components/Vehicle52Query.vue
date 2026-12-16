@@ -59,6 +59,19 @@
             <input type="text" v-model="spec52Filter.garage" placeholder="Örn: Menteşe Garaj, Bodrum..." />
           </div>
           <div class="form-group">
+            <label>Araç Sınıfı</label>
+            <select v-model="spec52Filter.category">
+              <option value="">Tüm Araç Sınıfları</option>
+              <option value="Ağır Vasıta">Ağır Vasıta</option>
+              <option value="Kamyon">Kamyon</option>
+              <option value="Kepçe">Kepçe / İş Makinesi</option>
+              <option value="SUV">SUV</option>
+              <option value="Sedan">Sedan</option>
+              <option value="Panelvan">Panelvan</option>
+              <option value="Kamyonet">Kamyonet</option>
+            </select>
+          </div>
+          <div class="form-group">
             <label>Tablo Görünüm Modu</label>
             <select v-model="spec52Filter.showAll52Cols">
               <option :value="false">Özet Teknik Sütunlar (Hızlı)</option>
@@ -177,6 +190,7 @@ const spec52Filter = reactive({
   transmission: '',
   fuel: '',
   garage: '',
+  category: '',
   showAll52Cols: false
 });
 
@@ -188,6 +202,7 @@ const resetSpec52Filters = () => {
   spec52Filter.transmission = '';
   spec52Filter.fuel = '';
   spec52Filter.garage = '';
+  spec52Filter.category = '';
 };
 
 const filteredSpec52Vehicles = computed(() => {
@@ -218,6 +233,7 @@ const filteredSpec52Vehicles = computed(() => {
     if (spec52Filter.transmission && getSpecVal(v, 'transmission') !== spec52Filter.transmission) return false;
     if (spec52Filter.fuel && v.fuel !== spec52Filter.fuel) return false;
     if (spec52Filter.garage && !String(getSpecVal(v, 'garage')).toLowerCase().includes(spec52Filter.garage.toLowerCase())) return false;
+    if (spec52Filter.category && String(v.vehicle_category || '').toLowerCase() !== spec52Filter.category.toLowerCase()) return false;
     return true;
   });
 });

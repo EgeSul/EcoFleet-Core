@@ -125,6 +125,17 @@
           <option v-for="u in uniqueUnits" :key="u" :value="u">{{ u }}</option>
         </select>
 
+        <select v-model="filterCategory" class="ctrl-select">
+          <option value="">Tüm Araç Sınıfları</option>
+          <option value="Ağır Vasıta">Ağır Vasıta</option>
+          <option value="Kamyon">Kamyon</option>
+          <option value="Kepçe">Kepçe / İş Makinesi</option>
+          <option value="SUV">SUV</option>
+          <option value="Sedan">Sedan</option>
+          <option value="Panelvan">Panelvan</option>
+          <option value="Kamyonet">Kamyonet</option>
+        </select>
+
         <select v-model="pageSize" class="ctrl-select" title="Sayfa Başına Araç">
           <option :value="25">25 Araç / Sayfa</option>
           <option :value="50">50 Araç / Sayfa</option>
@@ -277,10 +288,11 @@ const searchQuery = ref('');
 const filterOwnership = ref('');
 const filterStatus = ref('');
 const filterUnit = ref('');
+const filterCategory = ref('');
 const pageSize = ref(50);
 const currentPage = ref(1);
 
-watch([searchQuery, filterOwnership, filterStatus, filterUnit, pageSize], () => {
+watch([searchQuery, filterOwnership, filterStatus, filterUnit, filterCategory, pageSize], () => {
   currentPage.value = 1;
 });
 
@@ -309,6 +321,7 @@ const resetFilters = () => {
   filterOwnership.value = '';
   filterStatus.value = '';
   filterUnit.value = '';
+  filterCategory.value = '';
   currentPage.value = 1;
 };
 
@@ -317,6 +330,7 @@ const filteredVehicles = computed(() => {
   return props.vehicles.filter(v => {
     if (filterOwnership.value && v.ownership !== filterOwnership.value) return false;
     if (filterUnit.value && v.unit !== filterUnit.value) return false;
+    if (filterCategory.value && String(v.vehicle_category || '').toLowerCase() !== filterCategory.value.toLowerCase()) return false;
     if (filterStatus.value === 'LEGAL_WARN') {
       if (computeLegalAlert(v).level === 'normal') return false;
     } else if (filterStatus.value === 'MY_VEHICLES') {

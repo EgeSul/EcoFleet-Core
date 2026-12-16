@@ -37,7 +37,7 @@ logger.add("logs/muski_erp_{time:YYYY-MM-DD}.log", rotation="00:00", retention="
 
 VEHICLE_KEYS = [
     "plate", "code", "ownership", "unit", "subunit", "responsible", "assignment",
-    "status", "purpose", "type", "brand", "model", "year", "fuel", "km", "chassis",
+    "status", "purpose", "vehicle_category", "type", "brand", "model", "year", "fuel", "km", "chassis",
     "engine", "color", "engineSize", "power", "transmission", "tire", "garage", "gps",
     "registration", "vizeDate", "exhaustVize", "inspection", "insurance", "casco",
     "mtv1", "mtv2", "mtvAmount", "license", "purchaseDate", "purchasePrice", "invoice",
@@ -338,6 +338,7 @@ def get_current_user(authorization: Optional[str] = Header(None), db: Session = 
 class LoginRequest(BaseModel):
     identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
     password: str
+    otp: Optional[str] = None
 
 class TenantRestoreRequest(BaseModel):
     checksum: str
@@ -418,6 +419,7 @@ class TenantOnboardRequest(BaseModel):
 def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     ident = data.identifier.strip()
     ident_low = ident.lower()
+    ip_address = http_request.client.host if http_request.client else "unknown"
 
     raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
     tenant = None
@@ -447,6 +449,12 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
         user = matches[0] if matches else None
 
     if not user:
+        db.add(models.SecurityEvent(
+            tenant_id=getattr(user, "tenant_id", 1), ip_address=ip_address, username=ident,
+            event_type="FAILED_LOGIN_UNKNOWN_USER", risk_score=35, blocked=False,
+            details="Bilinmeyen kullanıcı denemesi", created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ))
+        db.commit()
         raise HTTPException(status_code=401, detail="Kullanıcı adı, e-posta veya telefon numarası bulunamadı!")
 
     if not verify_password(data.password, user.password_hash):
@@ -462,7 +470,11 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
             detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır! Onaylandıktan sonra giriş yapabilirsiniz.",
         )
 
+    if user.approval_status == "Pending" or not user.is_active:
+        db.commit()
+        raise HTTPException(status_code=403, detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır!")
     if user.approval_status == "Rejected":
+        db.commit()
         raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
 
     if not tenant:
@@ -979,7 +991,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
                 continue
             old_km = float(existing.km or 0)
             for k, val in clean_data.items():
-                if val != "":
+                if val != "": #SADECE DOLU OLANLARI GÜNCELLE, BOŞ OLANLARI ATLA
                     setattr(existing, k, val)
             existing.data_hash = compute_dict_hash({k: getattr(existing, k, "") for k in VEHICLE_KEYS})
             new_km = float(existing.km or 0)
