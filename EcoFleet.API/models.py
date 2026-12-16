@@ -37,7 +37,6 @@ class User(Base):
     approval_status = Column(String, default="Pending")  # 'Approved', 'Pending', 'Rejected'
     approved_by = Column(String, default="")
     created_at = Column(String)
-    tenant_id = Column(Integer, index=True, default=1)
     failed_login_attempts = Column(Integer, default=0)
     locked_until = Column(String, default="")
     email_verified = Column(Boolean, default=False)
@@ -108,7 +107,6 @@ class Vehicle(Base):
     doc = Column(String, default="")
     note = Column(Text, default="")
     data_hash = Column(String, index=True)
-    tenant_id = Column(Integer, index=True, default=1)
     vehicle_category = Column(String, index=True, default="")
 
 
@@ -128,7 +126,6 @@ class DailyKmLog(Base):
     first_editor = Column(String, default="")
     last_editor = Column(String, default="")
     edit_count = Column(Integer, default=1)
-    tenant_id = Column(Integer, index=True, default=1)
 
 
 # 4. OPERASYONEL MODÜLLER (ARIZA, BAKIM, YAKIT, MUAYENE, KAZA VB.)
@@ -146,7 +143,6 @@ class ModuleRecord(Base):
     row_hash = Column(String, index=True, nullable=False)
     created_by = Column(String, default="")
     created_at = Column(String)
-    tenant_id = Column(Integer, index=True, default=1)
 
 
 class FuelRecord(Base):
@@ -172,7 +168,6 @@ class FuelRecord(Base):
     row_hash = Column(String, index=True, nullable=False)
     created_by = Column(String, default="")
     created_at = Column(String)
-    tenant_id = Column(Integer, index=True, default=1)
 
 
 # 5. YETKİLİ BİLDİRİM & RAPOR GÜNCELLEME MERKEZİ (OKUNDU / OKUNMADI TİKLİ)
@@ -191,7 +186,6 @@ class NotificationLog(Base):
     is_read = Column(Boolean, default=False)
     read_by = Column(String, default="")
     read_at = Column(String, default="")
-    tenant_id = Column(Integer, index=True, default=1)
 
 
 # 6. SİSTEM DENETİM İZİ (AUDIT LOG)
