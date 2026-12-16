@@ -7,7 +7,7 @@ import hmac
 import base64
 import asyncio
 from datetime import datetime, timedelta
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Literal
 from contextlib import asynccontextmanager
 
 from argon2 import PasswordHasher
@@ -48,6 +48,9 @@ VEHICLE_KEYS = [
 
 # Personelin kendi zimmetli aracında değiştirebileceği güvenli saha alanları
 PERSONNEL_ALLOWED_VEHICLE_KEYS = {"km", "status", "garage", "tire", "note", "photo"}
+
+# Sistemde tanımlı tek roller (rol değerleri bu kümeyle sınırlıdır)
+ALLOWED_ROLES = ("personel", "yetkili", "admin")
 
 ph = PasswordHasher()
 
@@ -229,10 +232,17 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-_secret = os.getenv("ECOFLEET_SECRET_KEY")
-if not _secret:
-    if os.getenv("ECOFLEET_ENV") == "production":
-        raise RuntimeError("Production ortamında ECOFLEET_SECRET_KEY zorunludur!")
+ECOFLEET_ENV = os.getenv("ECOFLEET_ENV", "development").strip().lower()
+PLATFORM_ADMIN_KEY = os.getenv("ECOFLEET_PLATFORM_KEY", "").strip()
+_secret = os.getenv("ECOFLEET_SECRET_KEY", "").strip()
+
+if ECOFLEET_ENV == "production":
+    # Örnek (.env.example) değerleri ve kısa anahtarlar üretimde kabul edilmez
+    if len(_secret) < 32 or _secret.startswith("change-"):
+        raise RuntimeError("Production ortamında ECOFLEET_SECRET_KEY en az 32 karakter olmalı ve örnek değer olmamalıdır!")
+    if PLATFORM_ADMIN_KEY and len(PLATFORM_ADMIN_KEY) < 32:
+        raise RuntimeError("Production ortamında ECOFLEET_PLATFORM_KEY en az 32 karakter olmalıdır!")
+elif not _secret:
     _secret = secrets.token_hex(32)
 SECRET_KEY = _secret.encode("utf-8")
 
@@ -335,11 +345,6 @@ def get_current_user(authorization: Optional[str] = Header(None), db: Session = 
 
 
 # --- DTO ŞEMALARI ---
-class LoginRequest(BaseModel):
-    identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
-    password: str
-    otp: Optional[str] = None
-
 class TenantRestoreRequest(BaseModel):
     checksum: str
     data: Dict[str, Any]
@@ -354,21 +359,9 @@ class ChangePasswordRequest(BaseModel):
     new_password: str
 
 
-class RegisterRequest(BaseModel):
-    tenant_id: int = 1
-    username: str
-    email: str
-    phone: str
-    password: str
-    full_name: str
-    unit: str
-    title: Optional[str] = "Saha Personeli"
-    photo: Optional[str] = ""
-
-
 class UserApprovalAction(BaseModel):
     confirm_full_name: str  # Güvenlik için kullanıcının tam adını yazma zorunluluğu
-    target_role: str        # 'personel', 'yetkili', 'admin'
+    target_role: Literal["personel", "yetkili", "admin"]
     approve: bool = True
 
 
@@ -388,11 +381,11 @@ class BulkModuleRequest(BaseModel):
 class LoginRequest(BaseModel):
     identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
     password: str
+    otp: Optional[str] = None
     tenant_slug: Optional[str] = None
 
 
 class RegisterRequest(BaseModel):
-    tenant_id: int = 1
     tenant_slug: Optional[str] = None
     username: str
     email: str
@@ -419,7 +412,6 @@ class TenantOnboardRequest(BaseModel):
 def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     ident = data.identifier.strip()
     ident_low = ident.lower()
-    ip_address = http_request.client.host if http_request.client else "unknown"
 
     raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
     tenant = None
@@ -449,12 +441,6 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
         user = matches[0] if matches else None
 
     if not user:
-        db.add(models.SecurityEvent(
-            tenant_id=getattr(user, "tenant_id", 1), ip_address=ip_address, username=ident,
-            event_type="FAILED_LOGIN_UNKNOWN_USER", risk_score=35, blocked=False,
-            details="Bilinmeyen kullanıcı denemesi", created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        ))
-        db.commit()
         raise HTTPException(status_code=401, detail="Kullanıcı adı, e-posta veya telefon numarası bulunamadı!")
 
     if not verify_password(data.password, user.password_hash):
@@ -464,18 +450,15 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
         user.password_hash = hash_password(data.password)
         db.commit()
 
+    # Reddedilen hesap pasif de olduğu için önce 'Rejected' kontrol edilir; yoksa yanlış mesaj gösterilir
+    if user.approval_status == "Rejected":
+        raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
+
     if user.approval_status == "Pending" or not user.is_active:
         raise HTTPException(
             status_code=403,
             detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır! Onaylandıktan sonra giriş yapabilirsiniz.",
         )
-
-    if user.approval_status == "Pending" or not user.is_active:
-        db.commit()
-        raise HTTPException(status_code=403, detail="Hesabınız henüz Admin veya Yetkili tarafından onaylanmamıştır!")
-    if user.approval_status == "Rejected":
-        db.commit()
-        raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
 
     if not tenant:
         tenant = db.query(models.Tenant).filter(models.Tenant.id == user.tenant_id).first()
@@ -604,11 +587,11 @@ def register_account(data: RegisterRequest, request: Request, db: Session = Depe
     email = data.email.strip().lower() or None
     phone = data.phone.strip()
     
+    # Kurum kodu zorunlu: varsayılan kurum (tenant_id=1) yoktur, başvuru yanlış kuruma düşemez
     raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
-    if raw_slug:
-        tenant = TenantService.get_by_slug(db, raw_slug)
-    else:
-        tenant = db.query(models.Tenant).filter(models.Tenant.id == data.tenant_id).first()
+    if not raw_slug:
+        raise HTTPException(status_code=400, detail="Kayıt için kurum kodu zorunludur!")
+    tenant = TenantService.get_by_slug(db, raw_slug)
     if not tenant:
         raise HTTPException(status_code=404, detail="Başvuru yapılan kurum bulunamadı!")
     if not tenant.is_active:
@@ -727,6 +710,31 @@ def approve_or_change_role(
     if data.target_role == "admin" and current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Admin (Geliştirici) yetkisini yalnızca bir Admin verebilir!")
 
+    # Yetkili, mevcut bir admin hesabını pasifleştiremez, reddedemez veya rolünü düşüremez
+    if target.role == "admin" and current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin hesaplarını yalnızca bir Admin yönetebilir!")
+
+    # Kurumda en az bir aktif admin kalmalı (son admin kilitlenmesini önler)
+    removes_active_admin = (
+        target.role == "admin"
+        and target.is_active
+        and target.approval_status == "Approved"
+        and (not data.approve or data.target_role != "admin")
+    )
+    if removes_active_admin:
+        other_active_admins = db.query(models.User).filter(
+            models.User.tenant_id == tenant_id,
+            models.User.id != target.id,
+            models.User.role == "admin",
+            models.User.is_active == True,
+            models.User.approval_status == "Approved",
+        ).count()
+        if other_active_admins == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Kurumda en az bir aktif Admin kalmalıdır; bu hesap pasifleştirilemez veya yetkisi düşürülemez!",
+            )
+
     if not data.approve:
         target.is_active = False
         target.approval_status = "Rejected"
@@ -781,6 +789,8 @@ def create_user_direct(
         raise HTTPException(status_code=400, detail="Bu e-posta adresi bu kurumda zaten kayıtlı!")
 
     role = str(payload.get("role", "personel"))
+    if role not in ALLOWED_ROLES:
+        raise HTTPException(status_code=400, detail="Geçersiz yetki rolü! (personel, yetkili veya admin olmalıdır)")
     if role == "admin" and current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Admin hesabını sadece Admin açabilir!")
 
@@ -1336,7 +1346,19 @@ def restore_tenant_backup(
 
 # --- 6. KURUM YÖNETİMİ (ONBOARDING & SUBDOMAIN ÇÖZÜMLEME) ---
 @app.post("/api/tenants/onboard")
-def onboard_tenant(data: TenantOnboardRequest, db: Session = Depends(get_db)):
+def onboard_tenant(
+    data: TenantOnboardRequest,
+    x_platform_key: Optional[str] = Header(None, alias="X-Platform-Key"),
+    db: Session = Depends(get_db),
+):
+    # Kurum açma yalnızca platform yöneticisine aittir. Anahtar tanımlı değilse uç nokta kapalıdır.
+    if not PLATFORM_ADMIN_KEY:
+        raise HTTPException(status_code=404, detail="Bulunamadı.")
+    if not x_platform_key or not hmac.compare_digest(
+        x_platform_key.encode("utf-8"), PLATFORM_ADMIN_KEY.encode("utf-8")
+    ):
+        raise HTTPException(status_code=403, detail="Platform yetkisi gerekli!")
+
     validate_password_policy(data.admin_password)
     try:
         tenant, admin_user = TenantService.onboard_tenant(

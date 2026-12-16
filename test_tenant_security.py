@@ -33,6 +33,9 @@ def override_get_db():
 main.app.dependency_overrides[get_db] = override_get_db
 client = TestClient(main.app)
 
+PLATFORM_KEY = "platform-test-key-0123456789abcdef0123456789"
+PLATFORM_HEADERS = {"X-Platform-Key": PLATFORM_KEY}
+
 
 def ensure_tenants(db):
     """models.Tenant tanımlıysa 1 ve 2 numaralı test şirketlerini otomatik açar."""
@@ -283,10 +286,12 @@ def test_tenant_scoped_backup_and_restore():
     assert len(vehicles_b) == 1 and vehicles_b[0]["plate"] == "06 BBB 002"
 
     # 6. KURUM ONBOARDING, SUBDOMAIN/SLUG GİRİŞİ VE DONDURULAN KURUM KİLİDİ TESTİ
-def test_tenant_onboarding_subdomain_login_and_suspension():
+def test_tenant_onboarding_subdomain_login_and_suspension(monkeypatch):
+    monkeypatch.setattr(main, "PLATFORM_ADMIN_KEY", PLATFORM_KEY)
     # İki farklı şirket AYNI 'admin' kullanıcı adıyla açılabilmeli
     r1 = client.post(
         "/api/tenants/onboard",
+        headers=PLATFORM_HEADERS,
         json={
             "company_name": "Acme Lojistik",
             "slug": "acme",
@@ -300,6 +305,7 @@ def test_tenant_onboarding_subdomain_login_and_suspension():
 
     r2 = client.post(
         "/api/tenants/onboard",
+        headers=PLATFORM_HEADERS,
         json={
             "company_name": "Beta Filo",
             "slug": "beta",
@@ -346,3 +352,209 @@ def test_tenant_onboarding_subdomain_login_and_suspension():
         "/api/auth/login",
         json={"identifier": "admin", "password": "AcmePassword123", "tenant_slug": "acme"},
     ).status_code == 403
+
+
+# 7. KURUM AÇMA PLATFORM ANAHTARI İLE KORUNUR
+def test_platform_onboarding_requires_platform_key(monkeypatch):
+    payload = {
+        "company_name": "Gamma Filo",
+        "slug": "gamma",
+        "admin_username": "admin",
+        "admin_password": "GammaPassword123",
+        "admin_full_name": "Gamze Gamma",
+    }
+    # Anahtar tanımlı değilse uç nokta kapalıdır
+    monkeypatch.setattr(main, "PLATFORM_ADMIN_KEY", "")
+    assert client.post("/api/tenants/onboard", json=payload, headers=PLATFORM_HEADERS).status_code == 404
+
+    # Anahtar tanımlıyken anahtarsız veya yanlış anahtarlı istek reddedilir
+    monkeypatch.setattr(main, "PLATFORM_ADMIN_KEY", PLATFORM_KEY)
+    assert client.post("/api/tenants/onboard", json=payload).status_code == 403
+    assert client.post("/api/tenants/onboard", json=payload, headers={"X-Platform-Key": "yanlis"}).status_code == 403
+    assert client.post("/api/tenants/onboard", json=payload, headers=PLATFORM_HEADERS).status_code == 200
+
+
+def _create_direct(headers, **overrides):
+    body = {
+        "username": "personel_x",
+        "email": "",
+        "phone": "",
+        "full_name": "Personel X",
+        "confirm_full_name": "Personel X",
+        "password": "PersonelSifre123",
+        "role": "personel",
+        "unit": "Merkez",
+        "title": "Personel",
+    }
+    body.update(overrides)
+    return client.post("/api/users/create-direct", json=body, headers=headers)
+
+
+# 8. YETKİLİ ADMİN HESABINI YÖNETEMEZ (VE CROSS-TENANT ADMİN YÖNETİMİ REDDEDİLİR)
+def test_yetkili_cannot_manage_admin_accounts():
+    admin_data, admin_headers = login_as("admin_a")
+    admin_id = admin_data["user"]["id"]
+
+    created = _create_direct(
+        admin_headers,
+        username="yetkili_a",
+        full_name="Yasin Yetkili",
+        confirm_full_name="Yasin Yetkili",
+        password="YetkiliSifre123",
+        role="yetkili",
+    )
+    assert created.status_code == 200, created.text
+    _, yetkili_headers = login_as("yetkili_a", "YetkiliSifre123")
+
+    # Yetkili admin'i pasifleştiremez
+    deactivate = client.post(
+        f"/api/users/{admin_id}/approve-or-role",
+        json={"confirm_full_name": "Ali A", "target_role": "admin", "approve": False},
+        headers=yetkili_headers,
+    )
+    assert deactivate.status_code == 403
+
+    # Yetkili admin'in rolünü düşüremez
+    demote = client.post(
+        f"/api/users/{admin_id}/approve-or-role",
+        json={"confirm_full_name": "Ali A", "target_role": "personel", "approve": True},
+        headers=yetkili_headers,
+    )
+    assert demote.status_code == 403
+
+    # Firma B admin'i, Firma A'nın admin hesabını göremez/yönetemez (404)
+    _, headers_b = login_as("admin_b")
+    cross = client.post(
+        f"/api/users/{admin_id}/approve-or-role",
+        json={"confirm_full_name": "Ali A", "target_role": "personel", "approve": False},
+        headers=headers_b,
+    )
+    assert cross.status_code == 404
+
+    # Admin hesabı hâlâ aktif ve yetkisini koruyor
+    login_as("admin_a")
+
+
+# 9. KURUMDA SON AKTİF ADMİN KİLİTLENEMEZ
+def test_last_active_admin_cannot_be_demoted_or_deactivated():
+    admin_data, admin_headers = login_as("admin_a")
+    admin_id = admin_data["user"]["id"]
+
+    # Tek admin kendini düşüremez
+    self_demote = client.post(
+        f"/api/users/{admin_id}/approve-or-role",
+        json={"confirm_full_name": "Ali A", "target_role": "personel", "approve": True},
+        headers=admin_headers,
+    )
+    assert self_demote.status_code == 400
+
+    # İkinci bir admin açılır
+    second = _create_direct(
+        admin_headers,
+        username="admin2_a",
+        full_name="Selin A",
+        confirm_full_name="Selin A",
+        password="Admin2Sifre123",
+        role="admin",
+    )
+    assert second.status_code == 200, second.text
+    second_data, second_headers = login_as("admin2_a", "Admin2Sifre123")
+    second_id = second_data["user"]["id"]
+
+    # İkinci admin, birinci admin'i pasifleştirebilir (kurumda hâlâ bir aktif admin kalır)
+    deactivate_first = client.post(
+        f"/api/users/{admin_id}/approve-or-role",
+        json={"confirm_full_name": "Ali A", "target_role": "admin", "approve": False},
+        headers=second_headers,
+    )
+    assert deactivate_first.status_code == 200, deactivate_first.text
+
+    # Artık son aktif admin o: kendini pasifleştiremez
+    last_admin = client.post(
+        f"/api/users/{second_id}/approve-or-role",
+        json={"confirm_full_name": "Selin A", "target_role": "admin", "approve": False},
+        headers=second_headers,
+    )
+    assert last_admin.status_code == 400
+
+
+# 10. ROL DEĞERLERİ WHITELIST İLE SINIRLIDIR
+def test_invalid_roles_are_rejected():
+    admin_data, admin_headers = login_as("admin_a")
+    admin_id = admin_data["user"]["id"]
+
+    bad_direct = _create_direct(admin_headers, username="gecersiz", role="superuser")
+    assert bad_direct.status_code == 400
+
+    bad_approval = client.post(
+        f"/api/users/{admin_id}/approve-or-role",
+        json={"confirm_full_name": "Ali A", "target_role": "superuser", "approve": True},
+        headers=admin_headers,
+    )
+    assert bad_approval.status_code == 422
+
+
+# 11. KAYIT KURUM KODU ZORUNLU, BAŞVURU YANLIŞ KURUMA DÜŞMEZ, RED MESAJI DOĞRU GELİR
+def test_public_registration_requires_tenant_slug_and_rejection_message():
+    reg_payload = {
+        "username": "ahmet",
+        "email": "ahmet@firma-a.com",
+        "phone": "5551112233",
+        "password": "AhmetSifre123",
+        "full_name": "Ahmet Yilmaz",
+        "unit": "Saha",
+    }
+    # Kurum kodu yoksa kayıt reddedilir; tenant_id gönderilse bile varsayılan kuruma düşmez
+    assert client.post("/api/auth/register", json={**reg_payload, "tenant_id": 1}).status_code == 400
+
+    # Kurum kodu ile başvuru (firma_1 = Tenant 1)
+    reg = client.post("/api/auth/register", json={**reg_payload, "tenant_slug": "firma_1"})
+    assert reg.status_code == 200, reg.text
+
+    # Onaylanmamış hesapla giriş yapılamaz
+    pending_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "ahmet", "password": "AhmetSifre123", "tenant_slug": "firma_1"},
+    )
+    assert pending_login.status_code == 403
+    assert "onaylanmamıştır" in pending_login.json()["detail"]
+
+    db = TestingSessionLocal()
+    ahmet_id = db.query(models.User).filter(models.User.username == "ahmet").first().id
+    db.close()
+
+    # Firma B admin'i, Firma A'nın başvurusunu onaylayamaz (cross-tenant -> 404)
+    _, headers_b = login_as("admin_b")
+    cross = client.post(
+        f"/api/users/{ahmet_id}/approve-or-role",
+        json={"confirm_full_name": "Ahmet Yilmaz", "target_role": "personel", "approve": True},
+        headers=headers_b,
+    )
+    assert cross.status_code == 404
+
+    # Firma A admin'i reddeder -> kullanıcı 'reddedildi' mesajı almalı (pasiflik mesajı değil)
+    _, headers_a = login_as("admin_a")
+    reject = client.post(
+        f"/api/users/{ahmet_id}/approve-or-role",
+        json={"confirm_full_name": "Ahmet Yilmaz", "target_role": "personel", "approve": False},
+        headers=headers_a,
+    )
+    assert reject.status_code == 200, reject.text
+    rejected_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "ahmet", "password": "AhmetSifre123", "tenant_slug": "firma_1"},
+    )
+    assert rejected_login.status_code == 403
+    assert "reddedilmiştir" in rejected_login.json()["detail"]
+
+
+# 12. DAĞITIM DOSYALARI ÇALIŞMA ZAMANI PAKETLERİNİ İÇERİR
+def test_deployment_files_include_runtime_packages():
+    root = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(root, "Dockerfile"), encoding="utf-8") as f:
+        dockerfile = f.read()
+    assert "COPY services ./services" in dockerfile
+    assert "COPY EcoFleet.API ./EcoFleet.API" in dockerfile
+    with open(os.path.join(root, "requirements.txt"), encoding="utf-8") as f:
+        requirements = f.read().lower()
+    assert "argon2-cffi" in requirements

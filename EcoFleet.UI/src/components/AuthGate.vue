@@ -29,6 +29,15 @@
           />
         </div>
         <div class="form-group mt-2">
+          <label><i class="fas fa-building"></i> Kurum Kodu (birden fazla kurum varsa zorunlu)</label>
+          <input
+            type="text"
+            v-model="loginForm.tenant_slug"
+            placeholder="Örn: muski"
+            @keyup.enter="handleLogin"
+          />
+        </div>
+        <div class="form-group mt-2">
           <label><i class="fas fa-lock"></i> Kurumsal Şifre</label>
           <input
             type="password"
@@ -52,6 +61,10 @@
 
       <div v-else class="login-form">
         <div class="form-grid-2">
+          <div class="form-group">
+            <label>Kurum Kodu *</label>
+            <input type="text" v-model="regForm.tenant_slug" placeholder="Kurum yöneticinizin verdiği kod" />
+          </div>
           <div class="form-group">
             <label>Ad Soyad *</label>
             <input type="text" v-model="regForm.full_name" placeholder="Örn: Kemalettin Yılmaz" />
@@ -113,8 +126,8 @@ const regSuccess = ref('');
 const otpRequired = ref(false);
 const demoOtp = ref('');
 
-const loginForm = reactive({ identifier: '', password: '', otp: '' });
-const regForm = reactive({ full_name: '', username: '', email: '', phone: '', unit: '', title: '', password: '', photo: '' });
+const loginForm = reactive({ identifier: '', password: '', otp: '', tenant_slug: '' });
+const regForm = reactive({ tenant_slug: '', full_name: '', username: '', email: '', phone: '', unit: '', title: '', password: '', photo: '' });
 
 const handleLogin = async () => {
   loginError.value = '';
@@ -122,7 +135,12 @@ const handleLogin = async () => {
   try {
     const res = await props.apiFetch('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ identifier: loginForm.identifier, password: loginForm.password, otp: loginForm.otp || null })
+      body: JSON.stringify({
+        identifier: loginForm.identifier,
+        password: loginForm.password,
+        otp: loginForm.otp || null,
+        ...(loginForm.tenant_slug.trim() ? { tenant_slug: loginForm.tenant_slug.trim() } : {})
+      })
     });
     if (res.otp_required) {
       otpRequired.value = true;
@@ -156,7 +174,8 @@ const handleRegister = async () => {
       body: JSON.stringify(regForm)
     });
     regSuccess.value = res.message;
-    Object.keys(regForm).forEach(k => { regForm[k] = ''; });
+    // Kurum kodu kalır; diğer alanlar temizlenir
+    Object.keys(regForm).forEach(k => { if (k !== 'tenant_slug') regForm[k] = ''; });
   } catch (err) {
     loginError.value = err.message;
   } finally {
