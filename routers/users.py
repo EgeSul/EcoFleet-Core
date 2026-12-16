@@ -167,7 +167,7 @@ def create_user_direct(
         raise HTTPException(status_code=403, detail="Admin hesabını sadece Admin açabilir!")
 
     password = str(payload.get("password", ""))
-    validate_password_policy(password)
+    validate_password_policy(password, username=uname, email=email or "")
 
     u = models.User(
         tenant_id=tenant_id,

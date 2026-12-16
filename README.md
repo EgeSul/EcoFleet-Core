@@ -221,7 +221,15 @@ Oturum politikası (ortam değişkenleriyle ayarlanır):
 | `ECOFLEET_SESSION_ABSOLUTE_DAYS` | 30 | Mutlak ömür; yenilemelerle uzamaz |
 | `ECOFLEET_MAX_ACTIVE_SESSIONS` | 10 | Kullanıcı başına eşzamanlı oturum; yeni girişte en eskisi kapanır |
 
-Yenileme anahtarı iki kez kullanılırsa (çalınma belirtisi) oturum tamamen kapatılır. Oturumlar `GET /api/auth/sessions` ile listelenir, `DELETE /api/auth/sessions/{id}` ile tek tek kapatılır.
+Yenileme anahtarı iki kez kullanılırsa (çalınma belirtisi) oturum tamamen kapatılır.
+
+Parola ve giriş koruması:
+
+- Parola en az 10 karakter, en fazla 128; harf ve rakam içerir; yaygın parolalar ve kullanıcı adı/e-posta parçaları kabul edilmez.
+- Hatalı parola denemesinden sonra hesap geçici olarak kilitlenir (5. denemede 1 dakika, her denemede katlanır, en fazla `ECOFLEET_ACCOUNT_LOCK_MAX_MINUTES`).
+- Kimlik + IP başına `ECOFLEET_LOGIN_MAX_ATTEMPTS` deneme / `ECOFLEET_LOGIN_WINDOW_SECONDS` pencere. Hız sınırı bellek içindedir; birden fazla sunucuda Redis gerekir.
+- Parola sıfırlama: `POST /api/auth/password-reset/request` (her durumda aynı yanıt) ve `POST /api/auth/password-reset/confirm`. Bağlantı 30 dakika geçerli, tek kullanımlık; SMTP (`SMTP_HOST` ...) yoksa geliştirmede sunucu logunda, üretimde gönderim başarısız sayılır.
+ Oturumlar `GET /api/auth/sessions` ile listelenir, `DELETE /api/auth/sessions/{id}` ile tek tek kapatılır.
 
 Mevcut bir veritabanını yeni bütünlük kurallarına karşı denetlemek için (ihlal varsa çıkış kodu 1 döner):
 

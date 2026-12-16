@@ -10,6 +10,7 @@ from argon2.exceptions import VerifyMismatchError, InvalidHashError
 from fastapi import HTTPException
 
 from core import config as app_config
+from core.common_passwords import COMMON_PASSWORDS
 from core.config import ACCESS_TOKEN_EXPIRE_MINUTES, SECRET_KEY
 
 
@@ -27,11 +28,28 @@ def verify_password(plain_password: str, stored_hash: str) -> bool:
         return False
 
 
-def validate_password_policy(password: str) -> None:
-    if len(password) < 8:
-        raise HTTPException(status_code=400, detail="Şifre en az 8 karakter olmalıdır!")
+def _alnum_lower(value: str) -> str:
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
+
+def validate_password_policy(password: str, *, username: str = "", email: str = "") -> None:
+    """Parola politikası: uzunluk, harf+rakam, yaygın parola ve kullanıcı adı/e-posta içermeme."""
+    if len(password) < app_config.PASSWORD_MIN_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Şifre en az {app_config.PASSWORD_MIN_LENGTH} karakter olmalıdır!")
+    if len(password) > app_config.PASSWORD_MAX_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Şifre en fazla {app_config.PASSWORD_MAX_LENGTH} karakter olabilir!")
     if not any(ch.isalpha() for ch in password) or not any(ch.isdigit() for ch in password):
         raise HTTPException(status_code=400, detail="Şifre en az bir harf ve bir rakam içermelidir!")
+    if password.lower() in COMMON_PASSWORDS:
+        raise HTTPException(status_code=400, detail="Bu şifre çok yaygın; daha özgün bir şifre seçin!")
+    normalized = _alnum_lower(password)
+    user_part = _alnum_lower(username)
+    if len(user_part) >= 4 and user_part in normalized:
+        raise HTTPException(status_code=400, detail="Şifre kullanıcı adınızı içeremez!")
+    email_part = _alnum_lower(str(email or "").split("@")[0])
+    if len(email_part) >= 4 and email_part in normalized:
+        raise HTTPException(status_code=400, detail="Şifre e-posta adresinizi içeremez!")
+
 
 def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
