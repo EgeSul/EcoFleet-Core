@@ -14,6 +14,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY main.py ./main.py
 COPY EcoFleet.API ./EcoFleet.API
 COPY services ./services
+COPY core ./core
+COPY routers ./routers
 
 RUN mkdir -p /app/logs /app/backups
 
