@@ -1,5 +1,5 @@
-import json
 import os
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 import models
 from database import get_db
 from core import config as app_config
+from core.backup import write_encrypted_json
 from core.schemas import PurgeRequest
 from core.security import require_platform_key
 
@@ -69,9 +70,8 @@ def _export_tenant_archive(db: Session, tenant) -> str:
     directory = os.path.join(app_config.BACKUP_DIR, "archives")
     os.makedirs(directory, exist_ok=True)
     stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-    path = os.path.join(directory, f"tenant_{tenant.id}_{tenant.slug}_{stamp}.json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+    path = os.path.join(directory, f"tenant_{tenant.id}_{tenant.slug}_{stamp}.json.enc")
+    write_encrypted_json(Path(path), payload)  # şifreli: kişisel veri düz metin saklanmaz
     return path
 
 

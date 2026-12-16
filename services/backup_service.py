@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from core.backup import write_encrypted_json
 import hashlib
 import hmac
 import json
@@ -78,9 +81,8 @@ class TenantBackupService:
         if snapshot_dir:
             os.makedirs(snapshot_dir, exist_ok=True)
             ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            snap_path = os.path.join(snapshot_dir, f"pre_restore_tenant_{self.tenant_id}_{ts}.json")
-            with open(snap_path, "w", encoding="utf-8") as f:
-                json.dump(self.export_backup(), f, ensure_ascii=False, indent=2)
+            snap_path = os.path.join(snapshot_dir, f"pre_restore_tenant_{self.tenant_id}_{ts}.json.enc")
+            write_encrypted_json(Path(snap_path), self.export_backup())
 
         model_map = [
             ("vehicles", models.Vehicle),

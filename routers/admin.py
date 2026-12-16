@@ -4,9 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 import models
-from database import backup_database, get_db
+from database import DATABASE_URL, get_db
+from core.backup import write_backup
 from services.backup_service import TenantBackupService
-from core.config import BACKUP_DIR
+from core.config import BACKUP_DIR, OFFSITE_DIR
 from core.scope import TenantScope
 from core.permissions import (
     AUDIT_READ, BACKUP_CREATE, BACKUP_EXPORT, BACKUP_RESTORE, require_permission,
@@ -31,13 +32,17 @@ def get_audit_logs(
 
 
 @router.post("/api/admin/backup-database")
-def create_database_backup(current_user: dict = Depends(require_permission(BACKUP_CREATE)), db: Session = Depends(get_db)):
+def create_database_backup(
+    current_user: dict = Depends(require_permission(BACKUP_CREATE)),
+    db: Session = Depends(get_db),
+):
     try:
-        target = backup_database(BACKUP_DIR)
-        save_audit(db, current_user["tenant_id"], current_user["full_name"], "VERİTABANI_YEDEĞİ", str(target))
-        return {"message": "Veritabanı yedeği oluşturuldu.", "file": str(target)}
-    except Exception as exc:
+        manifest = write_backup(DATABASE_URL, BACKUP_DIR, OFFSITE_DIR)
+    except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=f"Yedek alınamadı: {exc}")
+    save_audit(db, current_user["tenant_id"], current_user["full_name"], "VERİTABANI_YEDEĞİ", manifest["file"])
+    return {"message": "Şifreli veritabanı yedeği oluşturuldu.", "file": manifest["file"],
+            "offsite": manifest["offsite"]["status"]}
 
 @router.get("/api/tenant/backup")
 def export_tenant_backup(
