@@ -231,6 +231,20 @@ Parola ve giriş koruması:
 - Parola sıfırlama: `POST /api/auth/password-reset/request` (her durumda aynı yanıt) ve `POST /api/auth/password-reset/confirm`. Bağlantı 30 dakika geçerli, tek kullanımlık; SMTP (`SMTP_HOST` ...) yoksa geliştirmede sunucu logunda, üretimde gönderim başarısız sayılır.
  Oturumlar `GET /api/auth/sessions` ile listelenir, `DELETE /api/auth/sessions/{id}` ile tek tek kapatılır.
 
+### Kalite kapıları
+
+| Kapı | Komut | Eşik / ne denetler |
+|---|---|---|
+| Biçim ve lint | `ruff check core routers services scripts main.py EcoFleet.API tests alembic` | hatalar sıfır |
+| Tip denetimi | `mypy core services` | güvenlik modülleri katı |
+| Testler | `pytest` | 130+ test: birim, entegrasyon, çapraz kiracı, özellik tabanlı (Hypothesis), yetki matrisinden üretilen, sözleşme |
+| Kapsam | `pytest --cov --cov-report=json:coverage.json` + `python scripts/check_coverage.py coverage.json` | genel ≥ %85; güvenlik modülleri ≥ %90 |
+| Sözleşme | `tests/test_contract.py` | API yüzeyi `docs/api_surface.json` ile aynı; arayüzün çağırdığı her uç var (kasıtlı değişiklikte `python scripts/update_contract.py`) |
+| Arayüz | `npm run lint`, `npm test`, `npm run build` (`EcoFleet.UI`) | ESLint temiz, Vitest birim testleri |
+| Uçtan uca | `npx playwright test` (CI'da, `scripts/seed_e2e.py` ile) | giriş akışı |
+
+Bilinen kusurlar testlerde `it.fails` ile işaretlenir (ör. Türkçe binlik ayracı `1.000`). Düzeltildiğinde test uyarı verir ve beklenti güncellenir.
+
 ### Üretim dağıtımı
 
 1. **Sertifika:** `./certs/fullchain.pem` ve `./certs/privkey.pem` dosyalarını hazırlayın (nginx, root olmayan kullanıcıyla okuyabilmelidir).

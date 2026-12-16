@@ -1,8 +1,9 @@
+from core.clock import utcnow
 import base64
 import hashlib
 import hmac
 import json
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Dict, Optional
 
 from argon2 import PasswordHasher
@@ -60,7 +61,7 @@ def create_access_token(user_id: int, tenant_id: int, session_id: int) -> str:
         "uid": user_id,
         "tid": tenant_id,
         "sid": session_id,
-        "exp": int((datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)).timestamp()),
+        "exp": int((utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)).timestamp()),
     }
     payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8")
     sig = hmac.new(SECRET_KEY, payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -74,7 +75,7 @@ def verify_access_token(token: str) -> Optional[Dict[str, int]]:
         if not hmac.compare_digest(sig, expected):
             return None
         payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("utf-8")).decode("utf-8"))
-        if payload.get("exp", 0) < int(datetime.utcnow().timestamp()):
+        if payload.get("exp", 0) < int(utcnow().timestamp()):
             return None
         return payload
     except Exception:

@@ -1,3 +1,4 @@
+from core.clock import utcnow
 import secrets
 from datetime import datetime, timedelta
 
@@ -11,7 +12,6 @@ import models
 from database import get_db
 from services.tenant_service import TenantService
 from core import config as app_config
-from core.deps import touch_session
 from core.scope import TenantScope
 from core.deps import create_user_session, get_current_user
 from core import mailer
@@ -104,7 +104,7 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
         logger.warning(f"Başarısız giriş: bilinmeyen kimlik (IP {client_ip})")
         raise HTTPException(status_code=401, detail=GENERIC_LOGIN_ERROR)
 
-    now = datetime.utcnow()
+    now = utcnow()
     locked_until = _parse_locked_until(user.locked_until)
     if locked_until and locked_until > now:
         # Kilit süresinde parola doğrulanmaz; yanıt kilit durumunu da açığa çıkarmaz
@@ -175,7 +175,7 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
 @router.post("/api/auth/refresh")
 def refresh_session(data: RefreshRequest, db: Session = Depends(get_db)):
-    now = datetime.utcnow()
+    now = utcnow()
     token_hash = hash_token(data.refresh_token.strip())
     session = db.query(models.UserSession).filter(
         models.UserSession.refresh_token_hash == token_hash,
@@ -233,7 +233,7 @@ def logout(current_user: dict = Depends(get_current_user), db: Session = Depends
         models.UserSession.tenant_id == current_user["tenant_id"],
     ).first()
     if session and session.revoked_at is None:
-        session.revoked_at = datetime.utcnow()
+        session.revoked_at = utcnow()
         db.commit()
     save_audit(db, current_user["tenant_id"], current_user["full_name"], "ÇIKIŞ_YAPILDI", "Oturum kapatıldı.")
     return {"message": "Oturumunuz güvenli şekilde kapatıldı."}
@@ -242,7 +242,7 @@ def logout(current_user: dict = Depends(get_current_user), db: Session = Depends
 @router.post("/api/auth/logout-all")
 def logout_all_devices(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
-    now = datetime.utcnow()
+    now = utcnow()
     scope.query(models.UserSession).filter(
         models.UserSession.user_id == current_user["id"],
         models.UserSession.tenant_id == current_user["tenant_id"],
@@ -278,7 +278,7 @@ def change_password(
         models.UserSession.tenant_id == user.tenant_id,
         models.UserSession.id != current_user["session_id"],
         models.UserSession.revoked_at.is_(None),
-    ).update({"revoked_at": datetime.utcnow()})
+    ).update({"revoked_at": utcnow()})
     db.commit()
 
     save_audit(db, user.tenant_id, user.full_name, "ŞİFRE_DEĞİŞTİRİLDİ", "Kullanıcı şifresini güncelledi ve diğer oturumları kapattı.")
@@ -358,7 +358,7 @@ def register_account(data: RegisterRequest, request: Request, db: Session = Depe
 
 @router.post("/api/auth/invitations/accept")
 def accept_invitation(data: InvitationAccept, db: Session = Depends(get_db)):
-    now = datetime.utcnow()
+    now = utcnow()
     token_hash = hash_token(data.token.strip())
     invitation = db.query(models.UserInvitation).filter(
         models.UserInvitation.token_hash == token_hash,
@@ -418,7 +418,7 @@ def accept_invitation(data: InvitationAccept, db: Session = Depends(get_db)):
 @router.get("/api/auth/sessions")
 def list_sessions(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     """Kullanıcının kendi açık oturumları (cihaz bilgisi ve son kullanım)."""
-    now = datetime.utcnow()
+    now = utcnow()
     rows = TenantScope(db, current_user["tenant_id"]).query(models.UserSession).filter(
         models.UserSession.user_id == current_user["id"],
         models.UserSession.revoked_at.is_(None),
@@ -448,7 +448,7 @@ def revoke_session(session_id: int, current_user: dict = Depends(get_current_use
     ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Oturum bulunamadı!")
-    session.revoked_at = datetime.utcnow()
+    session.revoked_at = utcnow()
     db.commit()
     save_audit(db, current_user["tenant_id"], current_user["full_name"], "OTURUM_KAPATILDI", f"Oturum #{session_id} kapatıldı.")
     return {"message": "Seçilen oturum kapatıldı."}
@@ -476,7 +476,7 @@ def request_password_reset(data: PasswordResetRequest, request: Request, db: Ses
     if user and user.email and user.approval_status == "Approved" and user.is_active and not user.deactivated_at:
         tenant = db.query(models.Tenant).filter(models.Tenant.id == user.tenant_id).first()
         if tenant and tenant.is_active and not tenant.archived_at:
-            now = datetime.utcnow()
+            now = utcnow()
             scope = TenantScope(db, user.tenant_id)
             # Önceki bekleyen bağlantılar geçersiz kılınır: aynı anda tek geçerli bağlantı
             scope.query(models.PasswordResetToken).filter(
@@ -505,7 +505,7 @@ def request_password_reset(data: PasswordResetRequest, request: Request, db: Ses
 
 @router.post("/api/auth/password-reset/confirm")
 def confirm_password_reset(data: PasswordResetConfirm, db: Session = Depends(get_db)):
-    now = datetime.utcnow()
+    now = utcnow()
     invalid = "Sıfırlama bağlantısı geçersiz, kullanılmış veya süresi dolmuş!"
     row = db.query(models.PasswordResetToken).filter(
         models.PasswordResetToken.token_hash == hash_token(data.token.strip()),

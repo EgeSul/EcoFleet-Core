@@ -3,6 +3,7 @@
 Tüm yedek dosyaları AES-GCM ile şifrelenir (core/crypto.py). Her yedeğin yanında düz metin bir
 manifest bulunur: sha256, satır sayıları ve dış kopya durumu. Manifest sır içermez.
 """
+from core.clock import utcnow
 import json
 import os
 import shutil
@@ -100,7 +101,7 @@ def count_rows(database_url: str) -> Dict[str, int]:
     try:
         with engine.connect() as connection:
             return {
-                name: connection.execute(text(f'SELECT COUNT(*) FROM "{name}"')).scalar()
+                name: int(connection.execute(text(f'SELECT COUNT(*) FROM "{name}"')).scalar() or 0)
                 for name in inspect(engine).get_table_names()
             }
     finally:
@@ -120,12 +121,12 @@ def _write_status(directory: Path, manifest: Dict[str, Any]) -> None:
 
 def write_backup(database_url: str, backup_dir: str, offsite_dir: str = "", now: Optional[datetime] = None) -> Dict[str, Any]:
     """Şifreli tam yedek yazar, dış kopyaya kopyalar ve doğrular, saklama politikasını uygular."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     url = make_url(database_url)
     stamp = now.strftime(STAMP_FORMAT)
 
     if url.get_backend_name() == "sqlite":
-        raw, counts = _dump_sqlite(url.database)
+        raw, counts = _dump_sqlite(str(url.database))
         suffix = SQLITE_SUFFIX
     else:
         raw = _dump_postgres(url)

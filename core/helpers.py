@@ -1,3 +1,4 @@
+from core.clock import utcnow
 import hashlib
 import json
 import math
@@ -182,7 +183,7 @@ def parse_non_negative_number(label: str, raw) -> str:
     try:
         value = float(text)
     except ValueError:
-        raise HTTPException(status_code=400, detail=f"{label} sayısal olmalıdır!")
+        raise HTTPException(status_code=400, detail=f"{label} sayısal olmalıdır!") from None
     if not math.isfinite(value) or value < 0:
         raise HTTPException(status_code=400, detail=f"{label} negatif veya geçersiz olamaz!")
     return str(int(value)) if value.is_integer() else repr(value)
@@ -195,7 +196,7 @@ def normalize_vehicle_numbers(data: Dict[str, Any]) -> None:
             data[field] = parse_non_negative_number(label, data[field])
 
 
-def _plan_limits(db: Session, tenant_id: int) -> dict:
+def _plan_limits(db: Session, tenant_id: int) -> Dict[str, Any]:
     tenant = TenantScope(db, tenant_id).tenant()
     if not tenant:
         raise HTTPException(status_code=404, detail="Kurum bulunamadı!")
@@ -241,7 +242,7 @@ def revoke_user_sessions(db: Session, tenant_id: int, user_id: int) -> int:
     return (
         TenantScope(db, tenant_id).query(models.UserSession)
         .filter(models.UserSession.user_id == user_id, models.UserSession.revoked_at.is_(None))
-        .update({"revoked_at": datetime.utcnow()}, synchronize_session=False)
+        .update({"revoked_at": utcnow()}, synchronize_session=False)
     )
 
 

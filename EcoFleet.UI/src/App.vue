@@ -516,7 +516,9 @@ onMounted(() => {
         isAuthenticated.value = true;
         loadAllBackendData();
       }
-    } catch {}
+    } catch {
+      // Bir kaynak yüklenemezse diğerleri yüklenmeye devam eder
+    }
   }
 });
 </script>

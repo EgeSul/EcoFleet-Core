@@ -1,3 +1,4 @@
+from core.clock import utcnow
 import asyncio
 import hmac
 import os
@@ -5,7 +6,6 @@ import re
 import sys
 import time
 import uuid
-from datetime import datetime
 from typing import Optional
 from contextlib import asynccontextmanager
 
@@ -21,7 +21,6 @@ sys.path.append(os.path.abspath("./EcoFleet.API"))
 from database import DATABASE_URL, engine
 from core.metrics import http_metrics
 from core.settings import openapi_kwargs, runtime_errors
-import models
 from core import config as app_config
 from core.backup import backup_status, write_backup
 from core.config import BACKUP_DIR, BACKUP_INTERVAL_SECONDS, OFFSITE_DIR
@@ -115,7 +114,7 @@ for _router_module in (auth, users, vehicles, modules, notifications, admin, ten
 @app.get("/health")
 def health():
     """Hizmet sağlığı ve yedek durumu. Dosya yolu veya sır içermez."""
-    backup = backup_status(BACKUP_DIR, OFFSITE_DIR, datetime.utcnow())
+    backup = backup_status(BACKUP_DIR, OFFSITE_DIR, utcnow())
     return {"status": backup["status"], "backup": backup}
 
 
@@ -157,7 +156,7 @@ def ready():
             connection.execute(text("SELECT 1"))
     except Exception:
         logger.exception("Hazır değil: veritabanına erişilemiyor")
-        raise HTTPException(status_code=503, detail="Veritabanı erişilemiyor")
+        raise HTTPException(status_code=503, detail="Veritabanı erişilemiyor") from None
     return {"status": "ready"}
 
 

@@ -1,3 +1,5 @@
+from typing import Any
+
 from sqlalchemy.orm import Session
 
 import models
@@ -16,12 +18,12 @@ class TenantScope:
         self.db = db
         self.tenant_id = tenant_id
 
-    def query(self, *entities):
+    def query(self, *entities: Any) -> Any:
         """Model veya model sütunu (ör. ModuleRecord.row_hash) sorgular; sahibi tenant kapsamlı olmalıdır."""
         owner = getattr(entities[0], "class_", entities[0])  # sütun ise sahibi olan model
         if not hasattr(owner, "tenant_id"):
             raise TypeError(f"{owner.__name__} tenant kapsamlı değil; scope.tenant() kullanın")
         return self.db.query(*entities).filter(owner.tenant_id == self.tenant_id)
 
-    def tenant(self):
+    def tenant(self) -> Any:
         return self.db.query(models.Tenant).filter(models.Tenant.id == self.tenant_id).first()

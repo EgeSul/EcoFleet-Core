@@ -1,3 +1,4 @@
+<!-- eslint-disable vue/no-mutating-props -- TEKNİK BORÇ: finFilter prop'u doğrudan güncelleniyor (mevcut tasarım); emit tabanlı güncellemeye taşınmalı -->
 <template>
   <section class="fin-dashboard fade-in">
     <!-- ÜST FİLTRE VE SUNUM KONTROL ÇUBUĞU -->
@@ -152,7 +153,6 @@ const MONTHS = [
 
 const riskFactor = ref(1.15);
 const paretoMode = ref('faults');
-const showMathPanel = ref(false);
 
 const timeSeriesEl = ref(null);
 const paretoEl = ref(null);
@@ -183,7 +183,7 @@ const extractYearMonth = (rawDate) => {
   if (/^\d{4}-\d{2}/.test(s)) return s.slice(0, 7);
   const tr = s.match(/^\d{2}\/\d{2}\/\d{4}/);
   if (tr) {
-    const [day, month, year] = tr[0].split('/');
+    const [, month, year] = tr[0].split('/');
     return `${year}-${month}`;
   }
   return '';

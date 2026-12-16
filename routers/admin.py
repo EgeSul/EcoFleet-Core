@@ -39,7 +39,7 @@ def create_database_backup(
     try:
         manifest = write_backup(DATABASE_URL, BACKUP_DIR, OFFSITE_DIR)
     except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail=f"Yedek alınamadı: {exc}")
+        raise HTTPException(status_code=500, detail=f"Yedek alınamadı: {exc}") from exc
     save_audit(db, current_user["tenant_id"], current_user["full_name"], "VERİTABANI_YEDEĞİ", manifest["file"])
     return {"message": "Şifreli veritabanı yedeği oluşturuldu.", "file": manifest["file"],
             "offsite": manifest["offsite"]["status"]}
@@ -81,7 +81,7 @@ def restore_tenant_backup(
             snapshot_dir=BACKUP_DIR,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     save_audit(
         db,

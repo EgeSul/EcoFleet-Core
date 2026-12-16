@@ -40,7 +40,7 @@ def onboard_tenant(
             hash_password_fn=hash_password,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     save_audit(
         db,

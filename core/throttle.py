@@ -1,13 +1,14 @@
 import threading
 import time
 from collections import defaultdict, deque
+from typing import Deque, Dict
 
 
 class SlidingWindowLimiter:
     """Anahtar başına kayan pencere sınırlayıcı. Yalnızca bu süreç içinde geçerlidir."""
 
     def __init__(self) -> None:
-        self._events = defaultdict(deque)
+        self._events: Dict[str, Deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
     def hit(self, key: str, limit: int, window_seconds: int) -> bool:

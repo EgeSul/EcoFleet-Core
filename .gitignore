@@ -27,3 +27,8 @@ backups/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Üretilen kapsam ve önbellek dosyaları
+coverage.json
+.coverage
+.pytest_cache/
