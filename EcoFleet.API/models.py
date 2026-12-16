@@ -1,15 +1,32 @@
-from sqlalchemy import Column, Integer, String, Boolean, Text, Float, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import (
+    Column, Integer, String, Boolean, Text, Float, DateTime, ForeignKey, UniqueConstraint,
+    CheckConstraint, ForeignKeyConstraint, Index, text,
+)
 from database import Base
+
+# Değer kümeleri: hem uygulama doğrulaması hem veritabanı CHECK kısıtı bu listeleri kullanır
+TENANT_PLANS = ("demo", "basic", "pro", "enterprise")
+USER_ROLES = ("personel", "yetkili", "admin")
+APPROVAL_STATUSES = ("Pending", "Approved", "Rejected")
+
+
+def _in_clause(column: str, values) -> str:
+    # Değerler sabit listelerden gelir (kullanıcı girdisi değil); tırnaklı literal güvenlidir
+    quoted = ", ".join(f"'{v}'" for v in values)
+    return f"{column} IN ({quoted})"
 
 
 # 0. KURUMLAR / KİRACILAR (TENANTS)
 class Tenant(Base):
     __tablename__ = "tenants"
+    __table_args__ = (
+        CheckConstraint(_in_clause("plan", TENANT_PLANS), name="ck_tenant_plan"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     name = Column(String, nullable=False)
     slug = Column(String, unique=True, index=True, nullable=False)
-    plan = Column(String, default="demo")
+    plan = Column(String, nullable=False, default="demo")
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, nullable=True, default=None)
 
@@ -20,6 +37,15 @@ class User(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "username", name="uq_user_tenant_username"),
         UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),
+        # Bileşik yabancı anahtar hedefi: oturum (user_id, tenant_id) ile kullanıcının kurumuna bağlanır
+        UniqueConstraint("id", "tenant_id", name="uq_user_id_tenant"),
+        # Telefon tekilliği yalnızca dolu telefonlar için; boş telefonlar çakışmaz
+        Index(
+            "uq_user_tenant_phone", "tenant_id", "phone", unique=True,
+            sqlite_where=text("phone <> ''"), postgresql_where=text("phone <> ''"),
+        ),
+        CheckConstraint(_in_clause("role", USER_ROLES), name="ck_user_role"),
+        CheckConstraint(_in_clause("approval_status", APPROVAL_STATUSES), name="ck_user_approval_status"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -34,7 +60,7 @@ class User(Base):
     title = Column(String, default="Saha Personeli")
     photo = Column(Text, default="")
     is_active = Column(Boolean, default=False)
-    approval_status = Column(String, default="Pending")  # 'Approved', 'Pending', 'Rejected'
+    approval_status = Column(String, nullable=False, default="Pending")  # 'Approved', 'Pending', 'Rejected'
     approved_by = Column(String, default="")
     created_at = Column(String)
     failed_login_attempts = Column(Integer, default=0)
@@ -113,6 +139,14 @@ class Vehicle(Base):
 # 3. GÜNLÜK İLK VE SON DÜZENLEME KM HESAPLAMA TABLOSU
 class DailyKmLog(Base):
     __tablename__ = "daily_km_logs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "plate", "date_str", name="uq_daily_km_tenant_plate_day"),
+        CheckConstraint("first_km >= 0", name="ck_daily_km_first_nonneg"),
+        CheckConstraint("last_km >= 0", name="ck_daily_km_last_nonneg"),
+        CheckConstraint("daily_km_diff >= 0", name="ck_daily_km_diff_nonneg"),
+        CheckConstraint("last_km >= first_km", name="ck_daily_km_order"),
+        CheckConstraint("edit_count >= 1", name="ck_daily_km_edit_count"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
@@ -149,6 +183,10 @@ class FuelRecord(Base):
     __tablename__ = "fuel_records"
     __table_args__ = (
         UniqueConstraint("tenant_id", "row_hash", name="uq_fuel_tenant_row_hash"),
+        CheckConstraint("unit_price >= 0", name="ck_fuel_unit_price_nonneg"),
+        CheckConstraint("liters >= 0", name="ck_fuel_liters_nonneg"),
+        CheckConstraint("total_amount >= 0", name="ck_fuel_total_nonneg"),
+        CheckConstraint("km >= 0", name="ck_fuel_km_nonneg"),
     )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -203,10 +241,17 @@ class AuditLog(Base):
 # 7. OTURUM VE REFRESH TOKEN TAKİBİ
 class UserSession(Base):
     __tablename__ = "user_sessions"
+    __table_args__ = (
+        # Oturum, kendi kullanıcısının kurumuna ait olmak zorunda (çapraz kiracı oturumu engellenir)
+        ForeignKeyConstraint(
+            ["user_id", "tenant_id"], ["users.id", "users.tenant_id"], name="fk_session_user_same_tenant",
+        ),
+        CheckConstraint("expires_at > created_at", name="ck_session_expiry_after_creation"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)  # FK: __table_args__ içindeki bileşik kısıt
     refresh_token_hash = Column(String, unique=True, index=True, nullable=False)
     ip_address = Column(String, default="")
     user_agent = Column(String, default="")

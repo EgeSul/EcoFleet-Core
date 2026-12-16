@@ -3,9 +3,11 @@ import os
 import sys
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from loguru import logger
+from sqlalchemy.exc import IntegrityError
 
 # EcoFleet.API yolu, models/database'i kullanan modüllerden ÖNCE eklenmelidir
 sys.path.append(os.path.abspath("./EcoFleet.API"))
@@ -65,6 +67,16 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(request: Request, exc: IntegrityError):
+    # Veritabanı kısıt ihlali (ör. aynı telefon): iç ayrıntı istemciye verilmez, yalnızca çakışma bildirilir
+    logger.warning(f"Veritabanı kısıt ihlali: {request.url.path}")
+    return JSONResponse(
+        status_code=409,
+        content={"detail": "Kayıt, mevcut bir kayıtla çakışıyor. Bilgileri kontrol edip tekrar deneyin."},
+    )
 
 
 # --- ROUTER KAYITLARI (her alan kendi modülünde) ---

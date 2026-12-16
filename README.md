@@ -213,6 +213,14 @@ Authorization: Bearer <token>
 
 Üretimde `ECOFLEET_SECRET_KEY` güçlü ve gizli bir değerle tanımlanmalıdır. Anahtar değişirse mevcut oturumlar geçersiz olur.
 
+Mevcut bir veritabanını yeni bütünlük kurallarına karşı denetlemek için (ihlal varsa çıkış kodu 1 döner):
+
+```powershell
+python scripts/check_integrity.py --url "sqlite:///C:/veri/ecofleet.db"
+```
+
+`create_all` mevcut tablolara yeni kısıt eklemez; eski kurulumlarda bu denetimi çalıştırıp ihlalleri temizlemek gerekir.
+
 Kayıt (`POST /api/auth/register`) için kurum kodu zorunludur (`tenant_slug` gövdede, `x-tenant-slug` başlığında veya alt alan adında).
 
 ## Rol Matrisi
