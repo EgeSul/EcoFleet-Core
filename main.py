@@ -4,12 +4,15 @@ import json
 import hashlib
 import secrets
 import hmac
-from datetime import datetime
+import base64
+import asyncio
+from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 from contextlib import asynccontextmanager
-import asyncio
 
-from fastapi import FastAPI, HTTPException, Depends, Header
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError, InvalidHashError
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from loguru import logger
@@ -22,6 +25,8 @@ from database import engine, get_db, backup_database
 import models
 from services.vehicle_service import VehicleService
 from services.module_service import ModuleService
+from services.backup_service import TenantBackupService
+from services.tenant_service import TenantService
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -44,9 +49,25 @@ VEHICLE_KEYS = [
 # Personelin kendi zimmetli aracında değiştirebileceği güvenli saha alanları
 PERSONNEL_ALLOWED_VEHICLE_KEYS = {"km", "status", "garage", "tire", "note", "photo"}
 
+ph = PasswordHasher()
+
 
 def hash_password(password: str) -> str:
-    return hashlib.sha256(f"MUSKI_SALT_{password}".encode("utf-8")).hexdigest()
+    return ph.hash(password)
+
+
+def verify_password(plain_password: str, stored_hash: str) -> bool:
+    try:
+        return ph.verify(stored_hash, plain_password)
+    except (VerifyMismatchError, InvalidHashError):
+        return False
+
+
+def validate_password_policy(password: str) -> None:
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Şifre en az 8 karakter olmalıdır!")
+    if not any(ch.isalpha() for ch in password) or not any(ch.isdigit() for ch in password):
+        raise HTTPException(status_code=400, detail="Şifre en az bir harf ve bir rakam içermelidir!")
 
 
 def normalize_plate(plate: str) -> str:
@@ -210,36 +231,95 @@ app.add_middleware(
 
 _secret = os.getenv("ECOFLEET_SECRET_KEY")
 if not _secret:
+    if os.getenv("ECOFLEET_ENV") == "production":
+        raise RuntimeError("Production ortamında ECOFLEET_SECRET_KEY zorunludur!")
     _secret = secrets.token_hex(32)
 SECRET_KEY = _secret.encode("utf-8")
 
-
-def create_signed_token(user_id: int) -> str:
-    sig = hmac.new(SECRET_KEY, str(user_id).encode(), hashlib.sha256).hexdigest()
-    return f"{user_id}.{sig}"
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ECOFLEET_ACCESS_EXPIRE_MIN", "15"))
+REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("ECOFLEET_REFRESH_EXPIRE_DAYS", "7"))
 
 
-def verify_signed_token(token: str) -> Optional[int]:
+def hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def create_access_token(user_id: int, tenant_id: int, session_id: int) -> str:
+    payload = {
+        "uid": user_id,
+        "tid": tenant_id,
+        "sid": session_id,
+        "exp": int((datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)).timestamp()),
+    }
+    payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("utf-8")
+    sig = hmac.new(SECRET_KEY, payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def verify_access_token(token: str) -> Optional[Dict[str, int]]:
     try:
-        uid_str, sig = token.split(".", 1)
-        expected = hmac.new(SECRET_KEY, uid_str.encode(), hashlib.sha256).hexdigest()
-        return int(uid_str) if hmac.compare_digest(sig, expected) else None
+        payload_b64, sig = token.split(".", 1)
+        expected = hmac.new(SECRET_KEY, payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("utf-8")).decode("utf-8"))
+        if payload.get("exp", 0) < int(datetime.utcnow().timestamp()):
+            return None
+        return payload
     except Exception:
         return None
+
+
+def create_user_session(db: Session, user: models.User, request: Request):
+    raw_refresh = secrets.token_urlsafe(48)
+    now = datetime.utcnow()
+    session = models.UserSession(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        refresh_token_hash=hash_token(raw_refresh),
+        ip_address=request.client.host if request.client else "",
+        user_agent=(request.headers.get("user-agent") or "")[:250],
+        created_at=now,
+        expires_at=now + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return session, raw_refresh
 
 
 def get_current_user(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict[str, Any]:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Oturum açmanız gerekiyor!")
     token = authorization.split(" ", 1)[1].strip()
-    user_id = verify_signed_token(token)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Oturum geçersiz, lütfen tekrar giriş yapın!")
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    payload = verify_access_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Oturum süresi doldu veya geçersiz, lütfen tekrar giriş yapın!")
+
+    session = db.query(models.UserSession).filter(
+        models.UserSession.id == payload["sid"],
+        models.UserSession.user_id == payload["uid"],
+        models.UserSession.tenant_id == payload["tid"],
+        models.UserSession.revoked_at.is_(None),
+        models.UserSession.expires_at > datetime.utcnow(),
+    ).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="Oturum sonlandırılmış!")
+
+    user = db.query(models.User).filter(
+        models.User.id == payload["uid"],
+        models.User.tenant_id == payload["tid"],
+    ).first()
     if not user or not user.is_active or user.approval_status != "Approved":
         raise HTTPException(status_code=403, detail="Hesabınız aktif değil!")
-    if not user.tenant_id:
-        raise HTTPException(status_code=401, detail="Hesabınıza tanımlı aktif bir kurum (tenant) bulunamadı!")
+
+    tenant = db.query(models.Tenant).filter(
+        models.Tenant.id == user.tenant_id,
+        models.Tenant.is_active == True,
+    ).first()
+    if not tenant:
+        raise HTTPException(status_code=403, detail="Kurum hesabınız aktif değil veya dondurulmuştur!")
+
     return {
         "id": user.id,
         "username": user.username,
@@ -250,6 +330,7 @@ def get_current_user(authorization: Optional[str] = Header(None), db: Session = 
         "unit": user.unit,
         "title": user.title,
         "tenant_id": user.tenant_id,
+        "session_id": session.id,
     }
 
 
@@ -257,6 +338,19 @@ def get_current_user(authorization: Optional[str] = Header(None), db: Session = 
 class LoginRequest(BaseModel):
     identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
     password: str
+
+class TenantRestoreRequest(BaseModel):
+    checksum: str
+    data: Dict[str, Any]
+    confirm: bool = False
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
 
 
 class RegisterRequest(BaseModel):
@@ -290,26 +384,77 @@ class BulkModuleRequest(BaseModel):
     module_key: str
     rows: List[Dict[str, Any]]
 
+class LoginRequest(BaseModel):
+    identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
+    password: str
+    tenant_slug: Optional[str] = None
 
-# --- 1. GİRİŞ (KULLANICI ADI / E-POSTA / TELEFON) & KAYIT BAŞVURU SİSTEMİ ---
+
+class RegisterRequest(BaseModel):
+    tenant_id: int = 1
+    tenant_slug: Optional[str] = None
+    username: str
+    email: str
+    phone: str
+    password: str
+    full_name: str
+    unit: str
+    title: Optional[str] = "Saha Personeli"
+    photo: Optional[str] = ""
+
+
+class TenantOnboardRequest(BaseModel):
+    company_name: str
+    slug: str
+    admin_username: str
+    admin_email: str = ""
+    admin_phone: str = ""
+    admin_password: str
+    admin_full_name: str
+
+
+# --- 1. GİRİŞ (KULLANICI ADI / E-POSTA / TELEFON), OTURUM & KAYIT BAŞVURU SİSTEMİ ---
 @app.post("/api/auth/login")
-def login(data: LoginRequest, db: Session = Depends(get_db)):
+def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     ident = data.identifier.strip()
     ident_low = ident.lower()
 
-    user = db.query(models.User).filter(
+    raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
+    tenant = None
+    if raw_slug:
+        tenant = TenantService.get_by_slug(db, raw_slug)
+        if not tenant:
+            raise HTTPException(status_code=404, detail=f"'{raw_slug}' kurumu bulunamadı!")
+        if not tenant.is_active:
+            raise HTTPException(status_code=403, detail="Bu kurum hesabı askıya alınmış veya dondurulmuştur!")
+
+    user_query = db.query(models.User).filter(
         or_(
             models.User.username == ident_low,
             models.User.email == ident_low,
             models.User.phone == ident,
         )
-    ).first()
+    )
+    if tenant:
+        user = user_query.filter(models.User.tenant_id == tenant.id).first()
+    else:
+        matches = user_query.limit(2).all()
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Bu kullanıcı bilgisi birden fazla kurumda kayıtlı. Lütfen kurum kodunu (tenant_slug) belirtin!",
+            )
+        user = matches[0] if matches else None
 
     if not user:
         raise HTTPException(status_code=401, detail="Kullanıcı adı, e-posta veya telefon numarası bulunamadı!")
 
-    if user.password_hash != hash_password(data.password):
+    if not verify_password(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Hatalı şifre girdiniz!")
+
+    if ph.check_needs_rehash(user.password_hash):
+        user.password_hash = hash_password(data.password)
+        db.commit()
 
     if user.approval_status == "Pending" or not user.is_active:
         raise HTTPException(
@@ -320,10 +465,13 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
     if user.approval_status == "Rejected":
         raise HTTPException(status_code=403, detail="Kayıt başvurunuz yetkili tarafından reddedilmiştir.")
 
-    if not user.tenant_id:
-        raise HTTPException(status_code=403, detail="Hesabınıza tanımlı aktif bir kurum bulunamadı!")
+    if not tenant:
+        tenant = db.query(models.Tenant).filter(models.Tenant.id == user.tenant_id).first()
+        if not tenant or not tenant.is_active:
+            raise HTTPException(status_code=403, detail="Kurum hesabınız aktif değil veya dondurulmuştur!")
 
-    token = create_signed_token(user.id)
+    session, refresh_token = create_user_session(db, user, request)
+    access_token = create_access_token(user.id, user.tenant_id, session.id)
     user_info = {
         "id": user.id,
         "tenant_id": user.tenant_id,
@@ -341,20 +489,123 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
         user.tenant_id,
         f"{user.full_name} ({user.role})",
         "GİRİŞ_YAPILDI",
-        f"'{user.username}' hesabı ile oturum açıldı.",
+        f"'{user.username}' hesabı ile oturum açıldı (IP: {session.ip_address}).",
     )
-    return {"token": token, "user": user_info}
+    return {
+        "token": access_token,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "user": user_info,
+    }
+
+@app.post("/api/auth/refresh")
+def refresh_session(data: RefreshRequest, db: Session = Depends(get_db)):
+    token_hash = hash_token(data.refresh_token.strip())
+    session = db.query(models.UserSession).filter(
+        models.UserSession.refresh_token_hash == token_hash,
+        models.UserSession.revoked_at.is_(None),
+        models.UserSession.expires_at > datetime.utcnow(),
+    ).first()
+    if not session:
+        raise HTTPException(status_code=401, detail="Yenileme anahtarı geçersiz veya süresi dolmuş!")
+
+    user = db.query(models.User).filter(
+        models.User.id == session.user_id,
+        models.User.tenant_id == session.tenant_id,
+        models.User.is_active == True,
+    ).first()
+    if not user:
+        raise HTTPException(status_code=403, detail="Hesabınız aktif değil!")
+
+    # Token Rotation: Eski refresh token tek kullanımlıktır, yenisiyle değiştirilir
+    new_refresh = secrets.token_urlsafe(48)
+    session.refresh_token_hash = hash_token(new_refresh)
+    session.expires_at = datetime.utcnow() + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    db.commit()
+
+    new_access = create_access_token(user.id, user.tenant_id, session.id)
+    return {
+        "token": new_access,
+        "access_token": new_access,
+        "refresh_token": new_refresh,
+    }
+
+
+@app.post("/api/auth/logout")
+def logout(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = db.query(models.UserSession).filter(
+        models.UserSession.id == current_user["session_id"],
+        models.UserSession.tenant_id == current_user["tenant_id"],
+    ).first()
+    if session and session.revoked_at is None:
+        session.revoked_at = datetime.utcnow()
+        db.commit()
+    save_audit(db, current_user["tenant_id"], current_user["full_name"], "ÇIKIŞ_YAPILDI", "Oturum kapatıldı.")
+    return {"message": "Oturumunuz güvenli şekilde kapatıldı."}
+
+
+@app.post("/api/auth/logout-all")
+def logout_all_devices(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    db.query(models.UserSession).filter(
+        models.UserSession.user_id == current_user["id"],
+        models.UserSession.tenant_id == current_user["tenant_id"],
+        models.UserSession.revoked_at.is_(None),
+    ).update({"revoked_at": now})
+    db.commit()
+    save_audit(db, current_user["tenant_id"], current_user["full_name"], "TÜM_OTURUMLAR_KAPATILDI", "Tüm cihazlardan çıkış yapıldı.")
+    return {"message": "Tüm cihazlardaki oturumlar sonlandırıldı."}
+
+
+@app.post("/api/auth/change-password")
+def change_password(
+    data: ChangePasswordRequest,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    user = db.query(models.User).filter(
+        models.User.id == current_user["id"],
+        models.User.tenant_id == current_user["tenant_id"],
+    ).first()
+    if not user or not verify_password(data.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Mevcut şifreniz hatalı!")
+
+    validate_password_policy(data.new_password)
+    user.password_hash = hash_password(data.new_password)
+
+    # Şifre değişince diğer tüm cihazların oturumunu kapat (aktif cihaz hariç)
+    db.query(models.UserSession).filter(
+        models.UserSession.user_id == user.id,
+        models.UserSession.tenant_id == user.tenant_id,
+        models.UserSession.id != current_user["session_id"],
+        models.UserSession.revoked_at.is_(None),
+    ).update({"revoked_at": datetime.utcnow()})
+    db.commit()
+
+    save_audit(db, user.tenant_id, user.full_name, "ŞİFRE_DEĞİŞTİRİLDİ", "Kullanıcı şifresini güncelledi ve diğer oturumları kapattı.")
+    return {"message": "Şifreniz güncellendi ve diğer cihazlardaki oturumlar kapatıldı."}
 
 
 @app.post("/api/auth/register")
-def register_account(data: RegisterRequest, db: Session = Depends(get_db)):
+def register_account(data: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     uname = data.username.strip().lower()
     email = data.email.strip().lower() or None
     phone = data.phone.strip()
-    tenant_id = data.tenant_id
+    
+    raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
+    if raw_slug:
+        tenant = TenantService.get_by_slug(db, raw_slug)
+    else:
+        tenant = db.query(models.Tenant).filter(models.Tenant.id == data.tenant_id).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Başvuru yapılan kurum bulunamadı!")
+    if not tenant.is_active:
+        raise HTTPException(status_code=403, detail="Bu kurum şu anda yeni kayıt kabul etmiyor!")
+    tenant_id = tenant.id
 
-    if not uname or not data.full_name.strip() or len(data.password) < 4:
-        raise HTTPException(status_code=400, detail="Ad soyad, kullanıcı adı ve en az 4 haneli şifre zorunludur!")
+    if not uname or not data.full_name.strip():
+        raise HTTPException(status_code=400, detail="Ad soyad ve kullanıcı adı zorunludur!")
+    validate_password_policy(data.password)
 
     if db.query(models.User).filter(
         models.User.tenant_id == tenant_id,
@@ -522,8 +773,7 @@ def create_user_direct(
         raise HTTPException(status_code=403, detail="Admin hesabını sadece Admin açabilir!")
 
     password = str(payload.get("password", ""))
-    if len(password) < 4:
-        raise HTTPException(status_code=400, detail="Şifre en az 4 karakter olmalıdır!")
+    validate_password_policy(password)
 
     u = models.User(
         tenant_id=tenant_id,
@@ -637,6 +887,12 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
         return {"message": "Sorumlu olduğunuz araç bilgileri güncellendi ve yetkililere bildirim iletildi.", "vehicle": vehicle_to_dict(target)}
 
     # ADMİN VEYA YETKİLİ İSE TAM KAYIT / GÜNCELLEME
+    target = None
+    if vid:
+        target = service.get_vehicle_by_id(vid)
+        if not target:
+            raise HTTPException(status_code=404, detail="Araç bulunamadı!")
+
     raw_plate = payload.get("plate", "")
     p_norm = normalize_plate(raw_plate)
     if not p_norm:
@@ -653,10 +909,7 @@ def save_vehicle(payload: Dict[str, Any], current_user: dict = Depends(get_curre
 
     new_hash = compute_dict_hash(clean_data)
 
-    if vid:
-        target = service.get_vehicle_by_id(vid)
-        if not target:
-            raise HTTPException(status_code=404, detail="Araç bulunamadı!")
+    if target:
         old_km = float(target.km or 0)
         for k, val in clean_data.items():
             setattr(target, k, val)
@@ -1016,3 +1269,115 @@ def create_database_backup(current_user: dict = Depends(get_current_user), db: S
         return {"message": "Veritabanı yedeği oluşturuldu.", "file": str(target)}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Yedek alınamadı: {exc}")
+
+@app.get("/api/tenant/backup")
+def export_tenant_backup(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Kurum yedeğini yalnızca Admin alabilir!")
+    service = TenantBackupService(db=db, tenant_id=current_user["tenant_id"])
+    backup_payload = service.export_backup()
+    save_audit(
+        db,
+        current_user["tenant_id"],
+        current_user["full_name"],
+        "KURUM_YEDEĞİ_ALINDI",
+        f"Yedek dışa aktarıldı: {backup_payload['counts']}",
+    )
+    return backup_payload
+
+
+@app.post("/api/tenant/restore")
+def restore_tenant_backup(
+    payload: TenantRestoreRequest,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Geri yükleme işlemini yalnızca Admin yapabilir!")
+    if not payload.confirm: 
+        raise HTTPException(
+            status_code=400,
+            detail="Geri yükleme mevcut kurum verilerinin üzerine yazar; devam etmek için confirm=true gönderilmelidir!",
+        )
+
+    service = TenantBackupService(db=db, tenant_id=current_user["tenant_id"])
+    try:
+        counts = service.restore_backup(
+            checksum=payload.checksum,
+            data=payload.data,
+            snapshot_dir=BACKUP_DIR,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    save_audit(
+        db,
+        current_user["tenant_id"],
+        current_user["full_name"],
+        "KURUM_YEDEĞİ_GERİ_YÜKLENDİ",
+        f"Geri yüklenen kayıtlar: {counts}",
+    )
+    return {"message": "Kurum yedeği başarıyla geri yüklendi.", "restored": counts}
+
+# --- 6. KURUM YÖNETİMİ (ONBOARDING & SUBDOMAIN ÇÖZÜMLEME) ---
+@app.post("/api/tenants/onboard")
+def onboard_tenant(data: TenantOnboardRequest, db: Session = Depends(get_db)):
+    validate_password_policy(data.admin_password)
+    try:
+        tenant, admin_user = TenantService.onboard_tenant(
+            db=db,
+            company_name=data.company_name,
+            slug=data.slug,
+            admin_username=data.admin_username,
+            admin_email=data.admin_email,
+            admin_phone=data.admin_phone,
+            admin_password=data.admin_password,
+            admin_full_name=data.admin_full_name,
+            hash_password_fn=hash_password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    save_audit(
+        db,
+        tenant.id,
+        admin_user.full_name,
+        "KURUM_OLUŞTURULDU",
+        f"'{tenant.name}' (slug: {tenant.slug}) kurumu oluşturuldu.",
+    )
+    return {
+        "message": "Kurum ve yönetici hesabı başarıyla oluşturuldu.",
+        "tenant": {
+            "id": tenant.id,
+            "name": tenant.name,
+            "slug": tenant.slug,
+            "plan": tenant.plan,
+            "is_active": tenant.is_active,
+        },
+        "admin_username": admin_user.username,
+    }
+
+
+@app.get("/api/tenants/resolve/{slug}")
+def resolve_tenant_public(slug: str, db: Session = Depends(get_db)):
+    tenant = TenantService.get_by_slug(db, slug)
+    if not tenant or not tenant.is_active:
+        raise HTTPException(status_code=404, detail="Aktif kurum bulunamadı!")
+    return {"name": tenant.name, "slug": tenant.slug, "plan": tenant.plan}
+
+
+@app.get("/api/tenants/current")
+def get_current_tenant(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    tenant = db.query(models.Tenant).filter(models.Tenant.id == current_user["tenant_id"]).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Kurum bulunamadı!")
+    return {
+        "id": tenant.id,
+        "name": tenant.name,
+        "slug": tenant.slug,
+        "plan": tenant.plan,
+        "is_active": tenant.is_active,
+    }
