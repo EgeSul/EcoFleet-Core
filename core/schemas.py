@@ -64,3 +64,27 @@ class TenantOnboardRequest(BaseModel):
     admin_phone: str = ""
     admin_password: str
     admin_full_name: str
+
+
+class UserStatusAction(BaseModel):
+    action: Literal["suspend", "reactivate", "deactivate"]
+    confirm_full_name: str
+
+
+class InvitationCreate(BaseModel):
+    email: str
+    full_name: str
+    role: Literal["personel", "yetkili", "admin"]
+    unit: str = "Merkez"
+    title: str = "Saha Personeli"
+
+
+class InvitationAccept(BaseModel):
+    token: str
+    username: str
+    password: str
+    phone: str = ""
+
+
+class PurgeRequest(BaseModel):
+    confirm_slug: str

@@ -6,14 +6,16 @@ from sqlalchemy.orm import Session
 import models
 from database import get_db
 from core.scope import TenantScope
-from core.deps import get_current_user
+from core.permissions import (
+    NOTIFICATION_MANAGE, NOTIFICATION_READ, require_permission,
+)
 
 router = APIRouter()
 
 
 # --- 5. OKUNDU / OKUNMADI TİKLİ BİLDİRİM MERKEZİ ENDPOINTLERİ ---
 @router.get("/api/notifications")
-def get_notifications(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_notifications(current_user: dict = Depends(require_permission(NOTIFICATION_READ)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
     rows = (
         scope.query(models.NotificationLog)
@@ -41,10 +43,8 @@ def get_notifications(current_user: dict = Depends(get_current_user), db: Sessio
 
 
 @router.post("/api/notifications/{notif_id}/toggle-read")
-def toggle_notification_read(notif_id: int, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def toggle_notification_read(notif_id: int, current_user: dict = Depends(require_permission(NOTIFICATION_MANAGE)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Bildirimleri okundu işaretleme yetkisi Yetkili ve Adminlere aittir!")
     n = scope.query(models.NotificationLog).filter(
         models.NotificationLog.id == notif_id,
         models.NotificationLog.tenant_id == current_user["tenant_id"],
@@ -59,10 +59,8 @@ def toggle_notification_read(notif_id: int, current_user: dict = Depends(get_cur
 
 
 @router.post("/api/notifications/mark-all-read")
-def mark_all_notifications_read(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def mark_all_notifications_read(current_user: dict = Depends(require_permission(NOTIFICATION_MANAGE)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Yetkiniz yok!")
     now_s = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     scope.query(models.NotificationLog).filter(
         models.NotificationLog.tenant_id == current_user["tenant_id"],

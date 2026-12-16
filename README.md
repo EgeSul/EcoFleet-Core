@@ -221,9 +221,26 @@ python scripts/check_integrity.py --url "sqlite:///C:/veri/ecofleet.db"
 
 `create_all` mevcut tablolara yeni kısıt eklemez; eski kurulumlarda bu denetimi çalıştırıp ihlalleri temizlemek gerekir.
 
+### Kurum ve kullanıcı yaşam döngüsü
+
+Platform uçları `X-Platform-Key` başlığı ile korunur (`ECOFLEET_PLATFORM_KEY` tanımlı değilse kapalıdır):
+
+| Uç | Amaç |
+|---|---|
+| `GET /api/platform/tenants` | Kurumları ve durumlarını listeler |
+| `POST /api/platform/tenants/{id}/suspend` / `reactivate` | Kurumu askıya alır / etkinleştirir |
+| `POST /api/platform/tenants/{id}/archive` | Kurumu arşivler (geri alınamaz) |
+| `POST /api/platform/tenants/{id}/purge` | Arşivden `ECOFLEET_PURGE_RETENTION_DAYS` gün sonra, kurum kodu onayıyla kalıcı siler; önce JSON arşivi yazar |
+
+Kullanıcı durumu `POST /api/users/{id}/status` ile değişir (`suspend`, `reactivate`, `deactivate`); pasif kullanıcı yeniden etkinleştirilemez. Davet `POST /api/users/invitations` ile oluşturulur, bağlantı yalnızca o yanıtta gösterilir ve 72 saat geçerlidir.
+
+Kota sınırları plana göre `core/plans.py` içinde tanımlıdır.
+
 Kayıt (`POST /api/auth/register`) için kurum kodu zorunludur (`tenant_slug` gövdede, `x-tenant-slug` başlığında veya alt alan adında).
 
 ## Rol Matrisi
+
+İzin bazında ayrıntılı matris: [docs/YETKI_MATRISI.md](docs/YETKI_MATRISI.md) (koddan üretilir, testle doğrulanır).
 
 | Yetki | Personel | Yetkili | Admin |
 |---|---|---|---|

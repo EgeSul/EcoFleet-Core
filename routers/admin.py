@@ -6,7 +6,9 @@ from database import backup_database, get_db
 from services.backup_service import TenantBackupService
 from core.config import BACKUP_DIR
 from core.scope import TenantScope
-from core.deps import get_current_user
+from core.permissions import (
+    AUDIT_READ, BACKUP_CREATE, BACKUP_EXPORT, BACKUP_RESTORE, require_permission,
+)
 from core.helpers import save_audit
 from core.schemas import TenantRestoreRequest
 
@@ -14,10 +16,8 @@ router = APIRouter()
 
 
 @router.get("/api/logs/audit")
-def get_audit_logs(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_audit_logs(current_user: dict = Depends(require_permission(AUDIT_READ)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Denetim izini yalnızca Admin görebilir!")
     return (
         scope.query(models.AuditLog)
         .filter(models.AuditLog.tenant_id == current_user["tenant_id"])
@@ -28,9 +28,7 @@ def get_audit_logs(current_user: dict = Depends(get_current_user), db: Session =
 
 
 @router.post("/api/admin/backup-database")
-def create_database_backup(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Bu işlem sadece admin yetkisine sahip kullanıcılar içindir!")
+def create_database_backup(current_user: dict = Depends(require_permission(BACKUP_CREATE)), db: Session = Depends(get_db)):
     try:
         target = backup_database(BACKUP_DIR)
         save_audit(db, current_user["tenant_id"], current_user["full_name"], "VERİTABANI_YEDEĞİ", str(target))
@@ -40,11 +38,9 @@ def create_database_backup(current_user: dict = Depends(get_current_user), db: S
 
 @router.get("/api/tenant/backup")
 def export_tenant_backup(
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_permission(BACKUP_EXPORT)),
     db: Session = Depends(get_db),
 ):
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Kurum yedeğini yalnızca Admin alabilir!")
     service = TenantBackupService(db=db, tenant_id=current_user["tenant_id"])
     backup_payload = service.export_backup()
     save_audit(
@@ -60,11 +56,9 @@ def export_tenant_backup(
 @router.post("/api/tenant/restore")
 def restore_tenant_backup(
     payload: TenantRestoreRequest,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_permission(BACKUP_RESTORE)),
     db: Session = Depends(get_db),
 ):
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Geri yükleme işlemini yalnızca Admin yapabilir!")
     if not payload.confirm: 
         raise HTTPException(
             status_code=400,

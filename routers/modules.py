@@ -10,9 +10,12 @@ from database import get_db
 from services.module_service import ModuleService
 from services.vehicle_service import VehicleService
 from core.scope import TenantScope
-from core.deps import get_current_user
+from core.permissions import (
+    MODULE_BULK_IMPORT, MODULE_CREATE, MODULE_DELETE, MODULE_READ, require_permission,
+)
 from core.helpers import (
     compute_dict_hash, format_display_plate, normalize_plate, push_notification, record_daily_km_movement,
+    to_number,
 )
 from core.schemas import BulkModuleRequest, ModuleRecordRequest
 
@@ -21,7 +24,7 @@ router = APIRouter()
 
 # --- 4. OPERASYONEL MODÜLLER (ARIZA, YAKIT, MUAYENE, KAZA VB.) ---
 @router.get("/api/modules")
-def get_all_module_records(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_all_module_records(current_user: dict = Depends(require_permission(MODULE_READ)), db: Session = Depends(get_db)):
     module_service = ModuleService(db=db, tenant_id=current_user["tenant_id"])
     rows = module_service.list_records()
     grouped: Dict[str, List[Dict[str, Any]]] = {
@@ -38,7 +41,7 @@ def get_all_module_records(current_user: dict = Depends(get_current_user), db: S
 
 
 @router.post("/api/modules/create")
-def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends(require_permission(MODULE_CREATE)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
     tenant_id = current_user["tenant_id"]
     r_hash = compute_dict_hash({"mod": data.module_key, **data.record}, ignore_keys=["id"])
@@ -65,7 +68,7 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
         vehicle_service = VehicleService(db=db, tenant_id=tenant_id)
         v = vehicle_service.get_vehicle_by_plate(normalize_plate(plate))
         if v:
-            old_km = float(v.km or 0)
+            old_km = to_number(v.km)
             candidates = [
                 data.record.get("İlk KM"), data.record.get("Son KM"),
                 data.record.get("Arıza KM"), data.record.get("Çözüm KM"),
@@ -76,7 +79,7 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
                     num = float(c_val or 0)
                     if num > 0:
                         record_daily_km_movement(db, tenant_id, v.plate, num, current_user["full_name"], baseline_km=old_km)
-                        if num > float(v.km or 0):
+                        if num > to_number(v.km):
                             v.km = str(int(num))
                 except ValueError:
                     pass
@@ -110,7 +113,7 @@ def create_module_record(data: ModuleRecordRequest, current_user: dict = Depends
 
 
 @router.post("/api/modules/bulk-import")
-def bulk_import_module(data: BulkModuleRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def bulk_import_module(data: BulkModuleRequest, current_user: dict = Depends(require_permission(MODULE_BULK_IMPORT)), db: Session = Depends(get_db)):
     scope = TenantScope(db, current_user["tenant_id"])
     tenant_id = current_user["tenant_id"]
     existing_hashes = {
@@ -158,9 +161,7 @@ def bulk_import_module(data: BulkModuleRequest, current_user: dict = Depends(get
 
 
 @router.delete("/api/modules/{record_id}")
-def delete_module_record(record_id: int, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    if current_user["role"] not in ("admin", "yetkili"):
-        raise HTTPException(status_code=403, detail="Silme yetkiniz yok!")
+def delete_module_record(record_id: int, current_user: dict = Depends(require_permission(MODULE_DELETE)), db: Session = Depends(get_db)):
     module_service = ModuleService(db=db, tenant_id=current_user["tenant_id"])
     deleted = module_service.delete_record(record_id)
     if not deleted:

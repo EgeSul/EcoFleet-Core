@@ -21,7 +21,7 @@ from models import APPROVAL_STATUSES, TENANT_PLANS, USER_ROLES  # noqa: E402
 
 TENANT_SCOPED_TABLES = [
     "users", "vehicles", "daily_km_logs", "module_records", "fuel_records",
-    "notifications", "audit_logs", "user_sessions",
+    "notifications", "audit_logs", "user_sessions", "user_invitations",
 ]
 
 

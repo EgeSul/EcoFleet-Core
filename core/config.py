@@ -23,3 +23,6 @@ REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("ECOFLEET_REFRESH_EXPIRE_DAYS", "7"))
 
 BACKUP_DIR = os.getenv("ECOFLEET_BACKUP_DIR", os.path.abspath("./backups"))
 BACKUP_INTERVAL_SECONDS = int(os.getenv("ECOFLEET_BACKUP_INTERVAL_SECONDS", str(6 * 60 * 60)))
+
+# Arşivlenen kurumun kalıcı silinmeden önce beklemesi gereken gün sayısı
+PURGE_RETENTION_DAYS = int(os.getenv("ECOFLEET_PURGE_RETENTION_DAYS", "30"))
