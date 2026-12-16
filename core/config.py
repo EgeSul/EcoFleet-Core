@@ -59,3 +59,6 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM = os.getenv("SMTP_FROM", "").strip()
+
+# Metrik uç noktası: ECOFLEET_METRICS_TOKEN tanımlıysa X-Metrics-Token başlığı zorunlu
+ECOFLEET_METRICS_TOKEN = os.getenv("ECOFLEET_METRICS_TOKEN", "").strip()

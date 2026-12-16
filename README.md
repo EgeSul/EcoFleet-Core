@@ -231,6 +231,15 @@ Parola ve giriş koruması:
 - Parola sıfırlama: `POST /api/auth/password-reset/request` (her durumda aynı yanıt) ve `POST /api/auth/password-reset/confirm`. Bağlantı 30 dakika geçerli, tek kullanımlık; SMTP (`SMTP_HOST` ...) yoksa geliştirmede sunucu logunda, üretimde gönderim başarısız sayılır.
  Oturumlar `GET /api/auth/sessions` ile listelenir, `DELETE /api/auth/sessions/{id}` ile tek tek kapatılır.
 
+### Üretim dağıtımı
+
+1. **Sertifika:** `./certs/fullchain.pem` ve `./certs/privkey.pem` dosyalarını hazırlayın (nginx, root olmayan kullanıcıyla okuyabilmelidir).
+2. **Ortam:** `.env.example` dosyasını `.env` olarak kopyalayıp her değeri doldurun. `ECOFLEET_ENV=production` iken uygulama şunları denetler ve hatalıysa başlamaz: güçlü `ECOFLEET_SECRET_KEY`, PostgreSQL `DATABASE_URL`, yalnızca `https://` CORS kökenleri, `https://` genel adres, 32 baytlık `ECOFLEET_BACKUP_KEY`.
+3. **Başlatma:** `docker compose up -d --build`. Önce `migrate` servisi şemayı uygular ve çıkar; ardından `api` başlar.
+4. **Sağlık:** `GET /ready` (veritabanı erişimi), `GET /health` (yedek durumu). Bu uçlar yalnızca özel ağdan erişilebilir; `/metrics` Prometheus biçimindedir.
+5. **Güvenlik:** API belgesi (`/docs`) üretimde kapalıdır; konteynerler root olmadan ve salt okunur kökle çalışır; yetki ve veri akışı testlerle korunur.
+6. **CI/CD:** `.github/workflows/ci.yml` her değişiklikte test, PostgreSQL migration doğrulaması, sır taraması, bağımlılık denetimi ve imaj taraması yapar; `main` dalında imajı GHCR'a yayınlar. Dağıtım elle onaylıdır (`production` ortamı).
+
 ### Yedekleme
 
 - Tüm yedek dosyaları AES-GCM ile şifrelenir. Anahtar `ECOFLEET_BACKUP_KEY` (32 bayt, base64) ortam değişkeninde tutulur; **anahtar yoksa yedek alınmaz**. Anahtarı kaybetmek yedekleri okunamaz hale getirir; güvenli ve ayrı bir yerde saklayın.

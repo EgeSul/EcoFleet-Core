@@ -1,28 +1,66 @@
+x-api-env: &api-env
+  ECOFLEET_DATABASE_PATH: /data/ecofleet.db
+  DATABASE_URL: postgresql://ecofleet:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD tanimlanmali}@postgres:5432/ecofleet
+  ECOFLEET_ENV: ${ECOFLEET_ENV:-production}
+  ECOFLEET_SECRET_KEY: ${ECOFLEET_SECRET_KEY:?ECOFLEET_SECRET_KEY tanimlanmali en az 32 karakter olmali}
+  ECOFLEET_PLATFORM_KEY: ${ECOFLEET_PLATFORM_KEY:-}
+  ECOFLEET_BACKUP_KEY: ${ECOFLEET_BACKUP_KEY:?ECOFLEET_BACKUP_KEY tanimlanmali (32 bayt base64)}
+  ECOFLEET_BACKUP_DIR: /data/backups
+  ECOFLEET_OFFSITE_DIR: /offsite
+  ECOFLEET_BACKUP_INTERVAL_SECONDS: ${ECOFLEET_BACKUP_INTERVAL_SECONDS:-21600}
+  ECOFLEET_CORS_ORIGINS: ${ECOFLEET_CORS_ORIGINS:?ECOFLEET_CORS_ORIGINS tanimlanmali (https://...)}
+  ECOFLEET_PUBLIC_URL: ${ECOFLEET_PUBLIC_URL:?ECOFLEET_PUBLIC_URL tanimlanmali (https://...)}
+  ECOFLEET_METRICS_TOKEN: ${ECOFLEET_METRICS_TOKEN:-}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-}
+
 services:
+  # Şema migration'ı: api başlamadan önce bir kez çalışır ve çıkar
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ecofleet-api:latest
+    command: ["python", "scripts/migrate.py"]
+    restart: "no"
+    environment: *api-env
+    volumes:
+      - ecofleet-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/logs
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build:
       context: .
       dockerfile: Dockerfile
+    image: ecofleet-api:latest
     container_name: ecofleet-api
     restart: unless-stopped
-    environment:
-      ECOFLEET_DATABASE_PATH: /data/ecofleet.db
-      ECOFLEET_BACKUP_DIR: /data/backups
-      ECOFLEET_LOG_DIR: /data/logs
-      ECOFLEET_ENV: ${ECOFLEET_ENV:-production}
-      # Zorunlu: en az 32 karakter. Tanımsızsa 'docker compose up' başlamaz.
-      ECOFLEET_SECRET_KEY: ${ECOFLEET_SECRET_KEY:?ECOFLEET_SECRET_KEY tanimlanmali en az 32 karakter olmali}
-      # Opsiyonel: kurum açma (POST /api/tenants/onboard) için platform anahtarı. Boşsa uç nokta kapalıdır.
-      ECOFLEET_PLATFORM_KEY: ${ECOFLEET_PLATFORM_KEY:-}
-      ECOFLEET_CORS_ORIGINS: ${ECOFLEET_CORS_ORIGINS:-http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5174,http://localhost:5174}
-      ECOFLEET_BACKUP_INTERVAL_SECONDS: ${ECOFLEET_BACKUP_INTERVAL_SECONDS:-21600}
-      ECOFLEET_BOOTSTRAP_KEY: ${ECOFLEET_BOOTSTRAP_KEY:-}
-      DATABASE_URL: postgresql://ecofleet:${POSTGRES_PASSWORD:-change-me-postgres}@postgres:5432/ecofleet
+    environment: *api-env
     volumes:
       - ecofleet-data:/data
+      - ecofleet-offsite:/offsite
     expose:
       - "8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/logs
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
 
@@ -36,7 +74,18 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:5174:80"
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      # Sertifika dosyaları: fullchain.pem ve privkey.pem (ana makinede ./certs altında)
+      - ./certs:/etc/nginx/certs:ro
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   postgres:
     image: postgres:16-alpine
@@ -45,7 +94,7 @@ services:
     environment:
       POSTGRES_DB: ecofleet
       POSTGRES_USER: ecofleet
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD tanimlanmali}
     volumes:
       - ecofleet-postgres:/var/lib/postgresql/data
     expose:
@@ -55,7 +104,11 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   ecofleet-data:
+  ecofleet-offsite:
   ecofleet-postgres:
