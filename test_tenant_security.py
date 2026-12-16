@@ -1,0 +1,348 @@
+import os
+import sys
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+# Proje ana dizinini Python yoluna ekle
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import main
+import models
+from database import get_db
+
+# Gerçek veritabanına dokunmadan tamamen RAM üzerinde çalışan geçici test DB
+TEST_ENGINE = create_engine(
+    "sqlite://",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=TEST_ENGINE)
+
+
+def override_get_db():
+    db = TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+main.app.dependency_overrides[get_db] = override_get_db
+client = TestClient(main.app)
+
+
+def ensure_tenants(db):
+    """models.Tenant tanımlıysa 1 ve 2 numaralı test şirketlerini otomatik açar."""
+    if not hasattr(models, "Tenant"):
+        return
+    for tid in (1, 2):
+        if not db.query(models.Tenant).filter(models.Tenant.id == tid).first():
+            kwargs = {"id": tid}
+            for col in models.Tenant.__table__.columns:
+                if col.name == "id" or col.nullable or col.default is not None:
+                    continue
+                py_type = col.type.python_type
+                if py_type is bool:
+                    kwargs[col.name] = True
+                elif py_type is int:
+                    kwargs[col.name] = tid
+                else:
+                    kwargs[col.name] = f"firma_{tid}"
+            db.add(models.Tenant(**kwargs))
+    db.commit()
+
+
+@pytest.fixture(autouse=True)
+def setup_clean_db():
+    """Her testten önce tertemiz tablolar ve iki ayrı şirketin adminini hazırlar."""
+    models.Base.metadata.drop_all(bind=TEST_ENGINE)
+    models.Base.metadata.create_all(bind=TEST_ENGINE)
+
+    db = TestingSessionLocal()
+    ensure_tenants(db)
+
+    admin_a = models.User(
+        tenant_id=1,
+        username="admin_a",
+        email="admin@firma-a.com",
+        phone="5550000001",
+        password_hash=main.hash_password("GucluSifre123"),
+        full_name="Ali A",
+        role="admin",
+        unit="Merkez",
+        title="Admin",
+        photo="",
+        is_active=True,
+        approval_status="Approved",
+        approved_by="system",
+        created_at="2026-01-01 00:00:00",
+    )
+    admin_b = models.User(
+        tenant_id=2,
+        username="admin_b",
+        email="admin@firma-b.com",
+        phone="5550000002",
+        password_hash=main.hash_password("GucluSifre123"),
+        full_name="Veli B",
+        role="admin",
+        unit="Merkez",
+        title="Admin",
+        photo="",
+        is_active=True,
+        approval_status="Approved",
+        approved_by="system",
+        created_at="2026-01-01 00:00:00",
+    )
+    db.add_all([admin_a, admin_b])
+    db.commit()
+    db.close()
+    yield
+
+
+def login_as(username: str, password: str = "GucluSifre123"):
+    resp = client.post("/api/auth/login", json={"identifier": username, "password": password})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    headers = {"Authorization": f"Bearer {data['access_token']}"}
+    return data, headers
+
+
+# 1. ARGON2 & YETKİSİZ ERİŞİM TESTİ
+def test_auth_and_unauthorized_access():
+    # Tokensız istek engellenmeli
+    assert client.get("/api/vehicles").status_code == 401
+    # Yanlış şifre engellenmeli
+    bad = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "Yanlis123"})
+    assert bad.status_code == 401
+    # Doğru şifre (Argon2) giriş yapabilmeli
+    data, _ = login_as("admin_a")
+    assert "access_token" in data and "refresh_token" in data
+
+
+# 2. ÇAPRAZ KİRACI ARAÇ İZOLASYONU + BİLEŞİK BENZERSİZLİK TESTİ
+def test_cross_tenant_vehicle_isolation_and_composite_uniqueness():
+    _, headers_a = login_as("admin_a")
+    _, headers_b = login_as("admin_b")
+
+    # Firma A araç ekler
+    r_a = client.post("/api/vehicles/save", json={"plate": "34 ABC 123", "km": "10000"}, headers=headers_a)
+    assert r_a.status_code == 200, r_a.text
+    vehicle_a_id = r_a.json()["vehicle"]["id"]
+
+    # Firma A aynı plakayı ikinci kez ekleyemez
+    dup_a = client.post("/api/vehicles/save", json={"plate": "34 ABC 123"}, headers=headers_a)
+    assert dup_a.status_code == 400
+
+    # Firma B AYNI PLAKAYI kendi şirketine ekleyebilmeli (Composite Uniqueness)
+    r_b = client.post("/api/vehicles/save", json={"plate": "34 ABC 123", "km": "500"}, headers=headers_b)
+    assert r_b.status_code == 200, r_b.text
+    vehicle_b_id = r_b.json()["vehicle"]["id"]
+    assert vehicle_a_id != vehicle_b_id
+
+    # Firma A sadece kendi aracını görür
+    list_a = client.get("/api/vehicles", headers=headers_a).json()
+    assert len(list_a) == 1 and list_a[0]["id"] == vehicle_a_id
+
+    # Firma B, Firma A'nın aracını ID vererek güncelleyemez veya silemez (404 dönmeli)
+    hack_update = client.post(
+        "/api/vehicles/save",
+        json={"id": vehicle_a_id, "plate": "34 ABC 123", "km": "999999"},
+        headers=headers_b,
+    )
+    assert hack_update.status_code == 404
+
+    hack_delete = client.delete(
+        f"/api/vehicles/{vehicle_a_id}",
+        params={"confirm_plate": "34ABC123"},
+        headers=headers_b,
+    )
+    assert hack_delete.status_code == 404
+
+
+# 3. MODÜL, BİLDİRİM VE AUDIT İZOLASYONU TESTİ
+def test_cross_tenant_modules_notifications_and_audit():
+    _, headers_a = login_as("admin_a")
+    _, headers_b = login_as("admin_b")
+
+    # Firma A arıza kaydı açar
+    create_mod = client.post(
+        "/api/modules/create",
+        json={"module_key": "faults", "record": {"Plaka": "34 ABC 123", "Durum": "Arızalı", "Açıklama": "Fren"}},
+        headers=headers_a,
+    )
+    assert create_mod.status_code == 200, create_mod.text
+
+    mods_a = client.get("/api/modules", headers=headers_a).json()["faults"]
+    assert len(mods_a) == 1
+    mod_a_id = mods_a[0]["id"]
+
+    # Firma B bu arıza kaydını göremez ve silemez
+    mods_b = client.get("/api/modules", headers=headers_b).json()["faults"]
+    assert len(mods_b) == 0
+    assert client.delete(f"/api/modules/{mod_a_id}", headers=headers_b).status_code == 404
+
+    # Bildirimler izole olmalı
+    notifs_a = client.get("/api/notifications", headers=headers_a).json()
+    notifs_b = client.get("/api/notifications", headers=headers_b).json()
+    assert len(notifs_a) >= 1
+    assert len(notifs_b) == 0
+
+    # Audit logları izole olmalı (Firma B, Firma A'nın logunu görmemeli)
+    audits_b = client.get("/api/logs/audit", headers=headers_b).json()
+    assert all("admin_a" not in str(a.get("details", "")) for a in audits_b)
+
+
+# 4. REFRESH TOKEN ROTATION, LOGOUT VE ŞİFRE DEĞİŞTİRME TESTİ
+def test_refresh_rotation_logout_and_password_change():
+    login_data, headers = login_as("admin_a")
+    old_refresh = login_data["refresh_token"]
+
+    # Refresh başarılı olmalı ve yeni token üretmeli
+    ref_resp = client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
+    assert ref_resp.status_code == 200
+    new_access = ref_resp.json()["access_token"]
+    new_refresh = ref_resp.json()["refresh_token"]
+    assert new_refresh != old_refresh
+
+    # Eski refresh token tekrar kullanılmaya çalışılırsa 401 dönmeli (Token Rotation)
+    reuse_resp = client.post("/api/auth/refresh", json={"refresh_token": old_refresh})
+    assert reuse_resp.status_code == 401
+
+    # Logout sonrası aktif access token anında düşmeli
+    new_headers = {"Authorization": f"Bearer {new_access}"}
+    assert client.post("/api/auth/logout", headers=new_headers).status_code == 200
+    assert client.get("/api/vehicles", headers=new_headers).status_code == 401
+
+    # Şifre değiştirme politikası ve doğrulama
+    _, headers_b = login_as("admin_b")
+    weak = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "GucluSifre123", "new_password": "123"},
+        headers=headers_b,
+    )
+    assert weak.status_code == 400
+
+    ok_change = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "GucluSifre123", "new_password": "YeniSifre999"},
+        headers=headers_b,
+    )
+    assert ok_change.status_code == 200
+
+    # Eski şifre artık reddedilmeli, yeni şifre kabul edilmeli
+    assert client.post("/api/auth/login", json={"identifier": "admin_b", "password": "GucluSifre123"}).status_code == 401
+    login_as("admin_b", "YeniSifre999")
+
+    # 5. TENANT BAZLI BACKUP & RESTORE (CHECKSUM + İZOLASYON) TESTİ
+def test_tenant_scoped_backup_and_restore():
+    _, headers_a = login_as("admin_a")
+    _, headers_b = login_as("admin_b")
+
+    # Firma A ve Firma B kendi araçlarını ekler
+    r_a = client.post("/api/vehicles/save", json={"plate": "34 AAA 001", "km": "1000"}, headers=headers_a)
+    assert r_a.status_code == 200
+    v_a_id = r_a.json()["vehicle"]["id"]
+
+    r_b = client.post("/api/vehicles/save", json={"plate": "06 BBB 002", "km": "2000"}, headers=headers_b)
+    assert r_b.status_code == 200
+
+    # Firma A yedek alır -> yedeğin içinde Firma B'nin aracı kesinlikle olmamalı
+    backup = client.get("/api/tenant/backup", headers=headers_a)
+    assert backup.status_code == 200, backup.text
+    b_json = backup.json()
+    assert b_json["counts"]["vehicles"] == 1
+    assert b_json["data"]["vehicles"][0]["plate"] == "34 AAA 001"
+
+    # Bozulmuş checksum reddedilmeli
+    bad_restore = client.post(
+        "/api/tenant/restore",
+        json={"checksum": "sahte_checksum", "data": b_json["data"], "confirm": True},
+        headers=headers_a,
+    )
+    assert bad_restore.status_code == 400
+
+    # Firma A aracını siler
+    del_a = client.delete(f"/api/vehicles/{v_a_id}", params={"confirm_plate": "34AAA001"}, headers=headers_a)
+    assert del_a.status_code == 200
+    assert len(client.get("/api/vehicles", headers=headers_a).json()) == 0
+
+    # Firma A yedeği geri yükler -> kendi aracı geri gelmeli, Firma B'nin aracı hiç etkilenmemeli
+    ok_restore = client.post(
+        "/api/tenant/restore",
+        json={"checksum": b_json["checksum"], "data": b_json["data"], "confirm": True},
+        headers=headers_a,
+    )
+    assert ok_restore.status_code == 200, ok_restore.text
+
+    vehicles_a = client.get("/api/vehicles", headers=headers_a).json()
+    vehicles_b = client.get("/api/vehicles", headers=headers_b).json()
+    assert len(vehicles_a) == 1 and vehicles_a[0]["plate"] == "34 AAA 001"
+    assert len(vehicles_b) == 1 and vehicles_b[0]["plate"] == "06 BBB 002"
+
+    # 6. KURUM ONBOARDING, SUBDOMAIN/SLUG GİRİŞİ VE DONDURULAN KURUM KİLİDİ TESTİ
+def test_tenant_onboarding_subdomain_login_and_suspension():
+    # İki farklı şirket AYNI 'admin' kullanıcı adıyla açılabilmeli
+    r1 = client.post(
+        "/api/tenants/onboard",
+        json={
+            "company_name": "Acme Lojistik",
+            "slug": "acme",
+            "admin_username": "admin",
+            "admin_email": "boss@acme.com",
+            "admin_password": "AcmePassword123",
+            "admin_full_name": "Ayşe Acme",
+        },
+    )
+    assert r1.status_code == 200, r1.text
+
+    r2 = client.post(
+        "/api/tenants/onboard",
+        json={
+            "company_name": "Beta Filo",
+            "slug": "beta",
+            "admin_username": "admin",
+            "admin_email": "boss@beta.com",
+            "admin_password": "BetaPassword123",
+            "admin_full_name": "Burak Beta",
+        },
+    )
+    assert r2.status_code == 200, r2.text
+
+    # Kurum kodu verilmeden 'admin' ile giriş -> 400 belirsizlik uyarısı vermeli
+    ambiguous = client.post("/api/auth/login", json={"identifier": "admin", "password": "AcmePassword123"})
+    assert ambiguous.status_code == 400
+
+    # Body içinde tenant_slug ile giriş -> Acme
+    login_acme = client.post(
+        "/api/auth/login",
+        json={"identifier": "admin", "password": "AcmePassword123", "tenant_slug": "acme"},
+    )
+    assert login_acme.status_code == 200, login_acme.text
+    acme_headers = {"Authorization": f"Bearer {login_acme.json()['access_token']}"}
+    assert client.get("/api/tenants/current", headers=acme_headers).json()["slug"] == "acme"
+
+    # Subdomain (Host başlığı) üzerinden giriş -> Beta
+    login_beta = client.post(
+        "/api/auth/login",
+        json={"identifier": "admin", "password": "BetaPassword123"},
+        headers={"Host": "beta.ecofleet.com"},
+    )
+    assert login_beta.status_code == 200, login_beta.text
+    beta_headers = {"Authorization": f"Bearer {login_beta.json()['access_token']}"}
+    assert client.get("/api/tenants/current", headers=beta_headers).json()["slug"] == "beta"
+
+    # Acme dondurulduğunda aktif token ve yeni giriş anında 403 ile engellenmeli
+    db = TestingSessionLocal()
+    acme_tenant = db.query(models.Tenant).filter(models.Tenant.slug == "acme").first()
+    acme_tenant.is_active = False
+    db.commit()
+    db.close()
+
+    assert client.get("/api/vehicles", headers=acme_headers).status_code == 403
+    assert client.post(
+        "/api/auth/login",
+        json={"identifier": "admin", "password": "AcmePassword123", "tenant_slug": "acme"},
+    ).status_code == 403

@@ -1,13 +1,31 @@
-from sqlalchemy import Column, Integer, String, Boolean, Text, Float
+from sqlalchemy import Column, Integer, String, Boolean, Text, Float, DateTime, ForeignKey, UniqueConstraint
 from database import Base
+
+
+# 0. KURUMLAR / KİRACILAR (TENANTS)
+class Tenant(Base):
+    __tablename__ = "tenants"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    name = Column(String, nullable=False)
+    slug = Column(String, unique=True, index=True, nullable=False)
+    plan = Column(String, default="demo")
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, nullable=True, default=None)
+
 
 # 1. KULLANICI HESAPLARI VE ONAY SİSTEMİ
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "username", name="uq_user_tenant_username"),
+        UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    username = Column(String, unique=True, index=True, nullable=False)
-    email = Column(String, unique=True, index=True, default="")
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    username = Column(String, index=True, nullable=False)
+    email = Column(String, index=True, nullable=True, default=None)
     phone = Column(String, index=True, default="")
     password_hash = Column(String, nullable=False)
     full_name = Column(String, nullable=False)
@@ -27,13 +45,17 @@ class User(Base):
     verification_expires = Column(String, default="")
 
 
-# 2. MUSKİ 52 ALANLI ARAÇ ENVANTER TABLOSU
+# 2. MUSKİ 53 ALANLI ARAÇ ENVANTER TABLOSU
 class Vehicle(Base):
     __tablename__ = "vehicles"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "plate_norm", name="uq_vehicle_tenant_plate_norm"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    plate = Column(String, unique=True, index=True, nullable=False)
-    plate_norm = Column(String, unique=True, index=True, nullable=False)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    plate = Column(String, index=True, nullable=False)
+    plate_norm = Column(String, index=True, nullable=False)
     code = Column(String, default="")
     ownership = Column(String, default="Resmî")
     unit = Column(String, default="")
@@ -95,6 +117,7 @@ class DailyKmLog(Base):
     __tablename__ = "daily_km_logs"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     plate = Column(String, index=True, nullable=False)
     date_str = Column(String, index=True, nullable=False)  # YYYY-MM-DD
     first_km = Column(Float, default=0)
@@ -111,20 +134,29 @@ class DailyKmLog(Base):
 # 4. OPERASYONEL MODÜLLER (ARIZA, BAKIM, YAKIT, MUAYENE, KAZA VB.)
 class ModuleRecord(Base):
     __tablename__ = "module_records"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "module_key", "row_hash", name="uq_module_tenant_key_hash"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     module_key = Column(String, index=True, nullable=False)
     plate = Column(String, index=True, default="")
     payload_json = Column(Text, nullable=False)
-    row_hash = Column(String, unique=True, index=True, nullable=False)
+    row_hash = Column(String, index=True, nullable=False)
     created_by = Column(String, default="")
     created_at = Column(String)
     tenant_id = Column(Integer, index=True, default=1)
 
+
 class FuelRecord(Base):
     __tablename__ = "fuel_records"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "row_hash", name="uq_fuel_tenant_row_hash"),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     dept = Column(String, index=True, default="")
     vehicle_type = Column(String, default="")
     plate = Column(String, index=True, nullable=False)
@@ -137,7 +169,7 @@ class FuelRecord(Base):
     km = Column(Integer, default=0)
     receipt_no = Column(String, index=True, default="")
     station_name = Column(String, default="")
-    row_hash = Column(String, unique=True, index=True, nullable=False)
+    row_hash = Column(String, index=True, nullable=False)
     created_by = Column(String, default="")
     created_at = Column(String)
     tenant_id = Column(Integer, index=True, default=1)
@@ -148,6 +180,7 @@ class NotificationLog(Base):
     __tablename__ = "notifications"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     timestamp = Column(String)
     actor_user = Column(String)
     actor_role = Column(String)
@@ -166,44 +199,24 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     timestamp = Column(String)
     user = Column(String)
     action = Column(String)
     details = Column(Text)
-    tenant_id = Column(Integer, index=True, default=1)
-# 7. SAAS TENANT MODELİ
-class Tenant(Base):
-    __tablename__ = "tenants"
+
+
+# 7. OTURUM VE REFRESH TOKEN TAKİBİ
+class UserSession(Base):
+    __tablename__ = "user_sessions"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    slug = Column(String, unique=True, index=True, nullable=False)
-    name = Column(String, nullable=False)
-    plan = Column(String, default="demo")
-    is_active = Column(Boolean, default=True)
-    created_at = Column(String)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    refresh_token_hash = Column(String, unique=True, index=True, nullable=False)
+    ip_address = Column(String, default="")
+    user_agent = Column(String, default="")
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True, default=None)
 
-# 8. GİRİŞ CHALLENGE VE GÜVENLİK OLAYLARI
-class LoginChallenge(Base):
-    __tablename__ = "login_challenges"
-
-    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    tenant_id = Column(Integer, index=True, default=1)
-    user_id = Column(Integer, index=True, nullable=False)
-    code_hash = Column(String, nullable=False)
-    expires_at = Column(String, nullable=False)
-    consumed = Column(Boolean, default=False)
-    created_at = Column(String)
-
-
-class SecurityEvent(Base):
-    __tablename__ = "security_events"
-
-    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    tenant_id = Column(Integer, index=True, default=1)
-    ip_address = Column(String, index=True, default="")
-    username = Column(String, index=True, default="")
-    event_type = Column(String, index=True, nullable=False)
-    risk_score = Column(Integer, default=0)
-    blocked = Column(Boolean, default=False)
-    details = Column(Text, default="")
-    created_at = Column(String)
