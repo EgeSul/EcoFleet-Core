@@ -22,6 +22,12 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ECOFLEET_ACCESS_EXPIRE_MIN", "15"))
 
 BACKUP_DIR = os.getenv("ECOFLEET_BACKUP_DIR", os.path.abspath("./backups"))
 BACKUP_INTERVAL_SECONDS = int(os.getenv("ECOFLEET_BACKUP_INTERVAL_SECONDS", str(6 * 60 * 60)))
+# Yedek şifreleme anahtarı: 32 bayt, base64. Tanımsızsa yedek alınmaz (düz metin yedek yazılmaz).
+BACKUP_KEY_B64 = os.getenv("ECOFLEET_BACKUP_KEY", "").strip()
+# Dış kopya dizini (ağ paylaşımı veya ikinci disk). Boşsa dış kopya kapalıdır.
+OFFSITE_DIR = os.getenv("ECOFLEET_OFFSITE_DIR", "").strip()
+# Son başarılı yedek bu süreden eskiyse sağlık ucu uyarı verir
+BACKUP_MAX_AGE_HOURS = int(os.getenv("ECOFLEET_BACKUP_MAX_AGE_HOURS", "26"))
 
 # Oturum politikası
 SESSION_IDLE_HOURS = int(os.getenv("ECOFLEET_SESSION_IDLE_HOURS", "12"))  # Bu süre kullanılmazsa oturum biter

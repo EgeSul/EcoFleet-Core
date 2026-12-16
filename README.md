@@ -231,6 +231,16 @@ Parola ve giriş koruması:
 - Parola sıfırlama: `POST /api/auth/password-reset/request` (her durumda aynı yanıt) ve `POST /api/auth/password-reset/confirm`. Bağlantı 30 dakika geçerli, tek kullanımlık; SMTP (`SMTP_HOST` ...) yoksa geliştirmede sunucu logunda, üretimde gönderim başarısız sayılır.
  Oturumlar `GET /api/auth/sessions` ile listelenir, `DELETE /api/auth/sessions/{id}` ile tek tek kapatılır.
 
+### Yedekleme
+
+- Tüm yedek dosyaları AES-GCM ile şifrelenir. Anahtar `ECOFLEET_BACKUP_KEY` (32 bayt, base64) ortam değişkeninde tutulur; **anahtar yoksa yedek alınmaz**. Anahtarı kaybetmek yedekleri okunamaz hale getirir; güvenli ve ayrı bir yerde saklayın.
+- Her yedeğin yanında düz metin bir manifest bulunur (sha256, satır sayıları, dış kopya durumu).
+- Dış kopya: `ECOFLEET_OFFSITE_DIR`. Yazıldıktan sonra geri okunup doğrulanır.
+- Saklama: günlük 7, haftalık 4, aylık 6 yedek.
+- `python scripts/backup.py` ile elle yedek alınır; uygulama her `ECOFLEET_BACKUP_INTERVAL_SECONDS` aralığında otomatik yedek alır.
+- `python scripts/restore_drill.py` en son yedeği geçici bir yere açıp doğrular (üretim veritabanına dokunmaz). PostgreSQL için `ECOFLEET_DRILL_DATABASE_URL` boş bir veritabanına işaret etmelidir.
+- `GET /health` son yedeğin durumunu döner; yedek 26 saatten eskiyse veya dış kopya başarısızsa `warning` verir.
+
 Şema değişiklikleri Alembic ile yönetilir. Uygulamayı başlatmadan önce:
 
 ```powershell

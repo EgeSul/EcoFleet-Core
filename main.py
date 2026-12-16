@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+from datetime import datetime
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -11,9 +12,11 @@ from sqlalchemy.exc import IntegrityError
 
 # EcoFleet.API yolu, models/database'i kullanan modüllerden ÖNCE eklenmelidir
 sys.path.append(os.path.abspath("./EcoFleet.API"))
-from database import backup_database
+from database import DATABASE_URL
 import models
-from core.config import BACKUP_DIR, BACKUP_INTERVAL_SECONDS
+from core import config as app_config
+from core.backup import backup_status, write_backup
+from core.config import BACKUP_DIR, BACKUP_INTERVAL_SECONDS, OFFSITE_DIR
 from core.security import hash_password, verify_password  # noqa: F401 (geriye dönük uyumluluk)
 from routers import admin, auth, modules, notifications, platform, tenants, users, vehicles
 
@@ -30,23 +33,26 @@ def seed_initial_data():
 
 
 # --- YEDEKLEME İŞLEMLERİ ---
+def _run_backup() -> str:
+    manifest = write_backup(DATABASE_URL, BACKUP_DIR, OFFSITE_DIR)
+    return f"{manifest['file']} (dış kopya: {manifest['offsite']['status']})"
+
+
 async def backup_scheduler():
     while True:
         await asyncio.sleep(BACKUP_INTERVAL_SECONDS)
         try:
-            target = backup_database(BACKUP_DIR)
-            logger.info(f"Otomatik veritabani yedegi: {target}")
+            logger.info(f"Otomatik yedek: {await asyncio.to_thread(_run_backup)}")
         except Exception as exc:
-            logger.exception(f"Otomatik veritabani yedekleme hatasi: {exc}")
+            logger.exception(f"Otomatik yedekleme hatası: {exc}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
-        target = backup_database(BACKUP_DIR)
-        logger.info(f"Baslangic veritabani yedegi: {target}")
+        logger.info(f"Başlangıç yedeği: {_run_backup()}")
     except Exception as exc:
-        logger.exception(f"Baslangic yedegi alinamadi: {exc}")
+        logger.exception(f"Başlangıç yedeği alınamadı: {exc}")
     task = asyncio.create_task(backup_scheduler())
     yield
     task.cancel()
@@ -82,3 +88,10 @@ async def integrity_error_handler(request: Request, exc: IntegrityError):
 # --- ROUTER KAYITLARI (her alan kendi modülünde) ---
 for _router_module in (auth, users, vehicles, modules, notifications, admin, tenants, platform):
     app.include_router(_router_module.router)
+
+
+@app.get("/health")
+def health():
+    """Hizmet sağlığı ve yedek durumu. Dosya yolu veya sır içermez."""
+    backup = backup_status(BACKUP_DIR, OFFSITE_DIR, datetime.utcnow())
+    return {"status": backup["status"], "backup": backup}
