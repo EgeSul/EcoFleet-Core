@@ -213,6 +213,16 @@ Authorization: Bearer <token>
 
 Üretimde `ECOFLEET_SECRET_KEY` güçlü ve gizli bir değerle tanımlanmalıdır. Anahtar değişirse mevcut oturumlar geçersiz olur.
 
+Oturum politikası (ortam değişkenleriyle ayarlanır):
+
+| Değişken | Varsayılan | Anlamı |
+|---|---|---|
+| `ECOFLEET_SESSION_IDLE_HOURS` | 12 | Bu süre kullanılmayan oturum biter |
+| `ECOFLEET_SESSION_ABSOLUTE_DAYS` | 30 | Mutlak ömür; yenilemelerle uzamaz |
+| `ECOFLEET_MAX_ACTIVE_SESSIONS` | 10 | Kullanıcı başına eşzamanlı oturum; yeni girişte en eskisi kapanır |
+
+Yenileme anahtarı iki kez kullanılırsa (çalınma belirtisi) oturum tamamen kapatılır. Oturumlar `GET /api/auth/sessions` ile listelenir, `DELETE /api/auth/sessions/{id}` ile tek tek kapatılır.
+
 Mevcut bir veritabanını yeni bütünlük kurallarına karşı denetlemek için (ihlal varsa çıkış kodu 1 döner):
 
 ```powershell
