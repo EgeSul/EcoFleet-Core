@@ -31,3 +31,25 @@ SESSION_TOUCH_SECONDS = 300  # Son kullanım bu aralıktan sık veritabanına ya
 
 # Arşivlenen kurumun kalıcı silinmeden önce beklemesi gereken gün sayısı
 PURGE_RETENTION_DAYS = int(os.getenv("ECOFLEET_PURGE_RETENTION_DAYS", "30"))
+
+# Parola politikası
+PASSWORD_MIN_LENGTH = 10
+PASSWORD_MAX_LENGTH = 128
+
+# Giriş koruması
+LOGIN_MAX_ATTEMPTS = int(os.getenv("ECOFLEET_LOGIN_MAX_ATTEMPTS", "20"))  # kimlik + IP başına pencere içinde
+LOGIN_WINDOW_SECONDS = int(os.getenv("ECOFLEET_LOGIN_WINDOW_SECONDS", "600"))
+ACCOUNT_LOCK_THRESHOLD = int(os.getenv("ECOFLEET_ACCOUNT_LOCK_THRESHOLD", "5"))  # hatalı parola eşiği
+ACCOUNT_LOCK_MAX_MINUTES = int(os.getenv("ECOFLEET_ACCOUNT_LOCK_MAX_MINUTES", "30"))
+
+# Parola sıfırlama
+RESET_TOKEN_MINUTES = int(os.getenv("ECOFLEET_RESET_TOKEN_MINUTES", "30"))
+RESET_REQUEST_LIMIT = int(os.getenv("ECOFLEET_RESET_REQUEST_LIMIT", "5"))  # kimlik + IP başına pencere içinde
+PUBLIC_URL = os.getenv("ECOFLEET_PUBLIC_URL", "http://127.0.0.1:5174").rstrip("/")
+
+# E-posta (SMTP). SMTP_HOST boşsa e-posta gönderilmez.
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM = os.getenv("SMTP_FROM", "").strip()

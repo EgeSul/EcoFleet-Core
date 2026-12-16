@@ -1,6 +1,8 @@
 import secrets
 from datetime import datetime, timedelta
 
+from loguru import logger
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -12,13 +14,51 @@ from core import config as app_config
 from core.deps import touch_session
 from core.scope import TenantScope
 from core.deps import create_user_session, get_current_user
-from core.helpers import enforce_user_seat, push_notification, save_audit
-from core.schemas import ChangePasswordRequest, InvitationAccept, LoginRequest, RefreshRequest, RegisterRequest
+from core import mailer
+from core.helpers import enforce_user_seat, push_notification, revoke_user_sessions, save_audit
+from core.throttle import login_limiter, reset_limiter
+from core.schemas import (
+    ChangePasswordRequest, InvitationAccept, LoginRequest, PasswordResetConfirm, PasswordResetRequest,
+    RefreshRequest, RegisterRequest,
+)
 from core.security import (
     create_access_token, hash_password, hash_token, ph, validate_password_policy, verify_password,
 )
 
 router = APIRouter()
+
+GENERIC_LOGIN_ERROR = "Kullanıcı adı veya şifre hatalı!"
+THROTTLE_MESSAGE = "Çok fazla deneme yapıldı. Lütfen bir süre sonra tekrar deneyin."
+GENERIC_RESET_MESSAGE = "Bu bilgilerle eşleşen bir hesap varsa, parola sıfırlama bağlantısı gönderildi."
+DUMMY_HASH = ph.hash(secrets.token_urlsafe(16))  # kullanıcı yokken de aynı süre harcanır (zamanlama sızıntısı yok)
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _parse_locked_until(value):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _register_failed_attempt(db: Session, user, client_ip: str, now: datetime) -> None:
+    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    minutes = None
+    if user.failed_login_attempts >= app_config.ACCOUNT_LOCK_THRESHOLD:
+        steps = user.failed_login_attempts - app_config.ACCOUNT_LOCK_THRESHOLD
+        minutes = min(app_config.ACCOUNT_LOCK_MAX_MINUTES, 2 ** steps)
+        user.locked_until = (now + timedelta(minutes=minutes)).isoformat()
+    db.commit()
+    save_audit(db, user.tenant_id, user.full_name, "BASARISIZ_GIRIS",
+               f"'{user.username}' için hatalı parola (IP: {client_ip}).")
+    if minutes is not None:
+        save_audit(db, user.tenant_id, user.full_name, "HESAP_KILITLENDI",
+                   f"'{user.username}' {minutes} dakika kilitlendi (IP: {client_ip}).")
 
 
 # --- 1. GİRİŞ (KULLANICI ADI / E-POSTA / TELEFON), OTURUM & KAYIT BAŞVURU SİSTEMİ ---
@@ -26,6 +66,11 @@ router = APIRouter()
 def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     ident = data.identifier.strip()
     ident_low = ident.lower()
+    client_ip = _client_ip(request)
+
+    # Kimlik + IP başına hız sınırı: kimlik var olsun ya da olmasın aynı kurallar uygulanır
+    if not login_limiter.hit(f"login|{client_ip}|{ident_low}", app_config.LOGIN_MAX_ATTEMPTS, app_config.LOGIN_WINDOW_SECONDS):
+        raise HTTPException(status_code=429, detail=THROTTLE_MESSAGE)
 
     raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
     tenant = None
@@ -55,10 +100,26 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
         user = matches[0] if matches else None
 
     if not user:
-        raise HTTPException(status_code=401, detail="Kullanıcı adı, e-posta veya telefon numarası bulunamadı!")
+        verify_password(data.password, DUMMY_HASH)  # zamanlama eşitleme
+        logger.warning(f"Başarısız giriş: bilinmeyen kimlik (IP {client_ip})")
+        raise HTTPException(status_code=401, detail=GENERIC_LOGIN_ERROR)
+
+    now = datetime.utcnow()
+    locked_until = _parse_locked_until(user.locked_until)
+    if locked_until and locked_until > now:
+        # Kilit süresinde parola doğrulanmaz; yanıt kilit durumunu da açığa çıkarmaz
+        raise HTTPException(status_code=429, detail=THROTTLE_MESSAGE)
 
     if not verify_password(data.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Hatalı şifre girdiniz!")
+        _register_failed_attempt(db, user, client_ip, now)
+        raise HTTPException(status_code=401, detail=GENERIC_LOGIN_ERROR)
+
+    # Başarılı doğrulama: sayaçlar sıfırlanır
+    if user.failed_login_attempts or user.locked_until:
+        user.failed_login_attempts = 0
+        user.locked_until = ""
+        db.commit()
+    login_limiter.reset(f"login|{client_ip}|{ident_low}")
 
     if ph.check_needs_rehash(user.password_hash):
         user.password_hash = hash_password(data.password)
@@ -110,6 +171,7 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
         "refresh_token": refresh_token,
         "user": user_info,
     }
+
 
 @router.post("/api/auth/refresh")
 def refresh_session(data: RefreshRequest, db: Session = Depends(get_db)):
@@ -205,7 +267,9 @@ def change_password(
     if not user or not verify_password(data.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Mevcut şifreniz hatalı!")
 
-    validate_password_policy(data.new_password)
+    if verify_password(data.new_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Yeni şifre mevcut şifrenizle aynı olamaz!")
+    validate_password_policy(data.new_password, username=user.username, email=user.email or "")
     user.password_hash = hash_password(data.new_password)
 
     # Şifre değişince diğer tüm cihazların oturumunu kapat (aktif cihaz hariç)
@@ -241,7 +305,7 @@ def register_account(data: RegisterRequest, request: Request, db: Session = Depe
 
     if not uname or not data.full_name.strip():
         raise HTTPException(status_code=400, detail="Ad soyad ve kullanıcı adı zorunludur!")
-    validate_password_policy(data.password)
+    validate_password_policy(data.password, username=uname, email=email or "")
 
     if scope.query(models.User).filter(
         models.User.tenant_id == tenant_id,
@@ -311,7 +375,7 @@ def accept_invitation(data: InvitationAccept, db: Session = Depends(get_db)):
     uname = data.username.strip().lower()
     if not uname:
         raise HTTPException(status_code=400, detail="Kullanıcı adı zorunludur!")
-    validate_password_policy(data.password)
+    validate_password_policy(data.password, username=uname, email=invitation.email)
 
     scope = TenantScope(db, invitation.tenant_id)
     if scope.query(models.User).filter(models.User.username == uname).first():
@@ -388,3 +452,96 @@ def revoke_session(session_id: int, current_user: dict = Depends(get_current_use
     db.commit()
     save_audit(db, current_user["tenant_id"], current_user["full_name"], "OTURUM_KAPATILDI", f"Oturum #{session_id} kapatıldı.")
     return {"message": "Seçilen oturum kapatıldı."}
+
+
+@router.post("/api/auth/password-reset/request")
+def request_password_reset(data: PasswordResetRequest, request: Request, db: Session = Depends(get_db)):
+    """Her durumda aynı yanıt döner; hesap var/yok bilgisi sızmaz."""
+    ident_low = data.identifier.strip().lower()
+    client_ip = _client_ip(request)
+    if not reset_limiter.hit(f"reset|{client_ip}|{ident_low}", app_config.RESET_REQUEST_LIMIT, app_config.LOGIN_WINDOW_SECONDS):
+        raise HTTPException(status_code=429, detail=THROTTLE_MESSAGE)
+
+    raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
+    query = db.query(models.User).filter(
+        or_(models.User.username == ident_low, models.User.email == ident_low)
+    )
+    if raw_slug:
+        tenant_row = TenantService.get_by_slug(db, raw_slug)
+        user = query.filter(models.User.tenant_id == tenant_row.id).first() if tenant_row else None
+    else:
+        matches = query.limit(2).all()
+        user = matches[0] if len(matches) == 1 else None
+
+    if user and user.email and user.approval_status == "Approved" and user.is_active and not user.deactivated_at:
+        tenant = db.query(models.Tenant).filter(models.Tenant.id == user.tenant_id).first()
+        if tenant and tenant.is_active and not tenant.archived_at:
+            now = datetime.utcnow()
+            scope = TenantScope(db, user.tenant_id)
+            # Önceki bekleyen bağlantılar geçersiz kılınır: aynı anda tek geçerli bağlantı
+            scope.query(models.PasswordResetToken).filter(
+                models.PasswordResetToken.user_id == user.id,
+                models.PasswordResetToken.used_at.is_(None),
+            ).update({"used_at": now}, synchronize_session=False)
+            raw = secrets.token_urlsafe(32)
+            token = models.PasswordResetToken(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                token_hash=hash_token(raw),
+                created_at=now,
+                expires_at=now + timedelta(minutes=app_config.RESET_TOKEN_MINUTES),
+            )
+            db.add(token)
+            db.commit()
+            link = f"{app_config.PUBLIC_URL}/?reset_token={raw}"
+            if not mailer.send_password_reset(user.email, user.username, link):
+                # Bağlantı kullanıcıya ulaşamadıysa kullanılamaz hale getirilir
+                token.used_at = now
+                db.commit()
+            save_audit(db, user.tenant_id, user.full_name, "PAROLA_SIFIRLAMA_ISTENDI",
+                       f"'{user.username}' için sıfırlama bağlantısı istendi (IP: {client_ip}).")
+    return {"message": GENERIC_RESET_MESSAGE}
+
+
+@router.post("/api/auth/password-reset/confirm")
+def confirm_password_reset(data: PasswordResetConfirm, db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    invalid = "Sıfırlama bağlantısı geçersiz, kullanılmış veya süresi dolmuş!"
+    row = db.query(models.PasswordResetToken).filter(
+        models.PasswordResetToken.token_hash == hash_token(data.token.strip()),
+        models.PasswordResetToken.used_at.is_(None),
+        models.PasswordResetToken.expires_at > now,
+    ).first()
+    if not row:
+        raise HTTPException(status_code=400, detail=invalid)
+
+    user = db.query(models.User).filter(
+        models.User.id == row.user_id,
+        models.User.tenant_id == row.tenant_id,
+    ).first()
+    tenant = db.query(models.Tenant).filter(models.Tenant.id == row.tenant_id).first()
+    if (not user or not tenant or not tenant.is_active or tenant.archived_at
+            or user.deactivated_at or user.approval_status != "Approved"):
+        raise HTTPException(status_code=400, detail=invalid)
+
+    # Politika ihlali bağlantıyı tüketmez; kullanıcı düzeltip tekrar deneyebilir
+    validate_password_policy(data.new_password, username=user.username, email=user.email or "")
+    if verify_password(data.new_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Yeni şifre eskisiyle aynı olamaz!")
+
+    claimed = db.query(models.PasswordResetToken).filter(
+        models.PasswordResetToken.id == row.id,
+        models.PasswordResetToken.used_at.is_(None),
+    ).update({"used_at": now}, synchronize_session=False)
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=invalid)
+
+    user.password_hash = hash_password(data.new_password)
+    user.failed_login_attempts = 0
+    user.locked_until = ""
+    revoke_user_sessions(db, user.tenant_id, user.id)
+    db.commit()
+    save_audit(db, user.tenant_id, user.full_name, "PAROLA_SIFIRLANDI",
+               "Parola sıfırlama bağlantısıyla değiştirildi; tüm oturumlar kapatıldı.")
+    return {"message": "Parolanız güncellendi. Yeni parolanızla giriş yapabilirsiniz."}

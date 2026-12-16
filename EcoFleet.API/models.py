@@ -297,3 +297,22 @@ class PlatformAuditLog(Base):
     action = Column(String, nullable=False)
     target_tenant_id = Column(Integer, nullable=True, index=True)
     details = Column(Text, default="")
+
+
+# 10. PAROLA SIFIRLAMA BAĞLANTILARI (tek kullanımlık, süreli, yalnızca hash)
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["user_id", "tenant_id"], ["users.id", "users.tenant_id"], name="fk_reset_user_same_tenant",
+        ),
+        CheckConstraint("expires_at > created_at", name="ck_reset_expiry_after_creation"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    token_hash = Column(String, unique=True, index=True, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True, default=None)

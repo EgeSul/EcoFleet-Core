@@ -138,7 +138,6 @@ const handleLogin = async () => {
       body: JSON.stringify({
         identifier: loginForm.identifier,
         password: loginForm.password,
-        otp: loginForm.otp || null,
         ...(loginForm.tenant_slug.trim() ? { tenant_slug: loginForm.tenant_slug.trim() } : {})
       })
     });

@@ -26,7 +26,7 @@ def onboard_tenant(
     # Kurum açma yalnızca platform yöneticisine aittir (anahtar yoksa uç nokta kapalıdır)
     require_platform_key(x_platform_key)
 
-    validate_password_policy(data.admin_password)
+    validate_password_policy(data.admin_password, username=data.admin_username, email=data.admin_email)
     try:
         tenant, admin_user = TenantService.onboard_tenant(
             db=db,

@@ -40,7 +40,6 @@ class BulkModuleRequest(BaseModel):
 class LoginRequest(BaseModel):
     identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası
     password: str
-    otp: Optional[str] = None
     tenant_slug: Optional[str] = None
 
 
@@ -88,3 +87,13 @@ class InvitationAccept(BaseModel):
 
 class PurgeRequest(BaseModel):
     confirm_slug: str
+
+
+class PasswordResetRequest(BaseModel):
+    identifier: str
+    tenant_slug: Optional[str] = None
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: str
