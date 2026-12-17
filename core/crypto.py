@@ -26,6 +26,11 @@ def _backup_key() -> bytes:
     return key
 
 
+def require_backup_key() -> None:
+    """Anahtar geçerli değilse hata verir; yedek üretilmeden önce çağrılır (düz metin yedek yazılmaz)."""
+    _backup_key()
+
+
 def encrypt_bytes(data: bytes) -> bytes:
     nonce = os.urandom(NONCE_SIZE)
     return FORMAT_MAGIC + nonce + AESGCM(_backup_key()).encrypt(nonce, data, FORMAT_MAGIC)

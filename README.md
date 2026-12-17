@@ -5,7 +5,7 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?logo=fastapi&logoColor=white)
 ![Vue.js](https://img.shields.io/badge/Vue.js-3.x-4FC08D?logo=vuedotjs&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![SQLite](https://img.shields.io/badge/SQLite-Relational%20Database-003B57?logo=sqlite&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%2B-336791?logo=postgresql&logoColor=white)
 
 **EcoFleet-Core**, MUSKİ ölçeğindeki araç envanterini, operasyonel modülleri, saha kayıtlarını, yasal süre takibini ve finansal analizleri tek bir web ERP sisteminde toplar.
 
@@ -25,7 +25,7 @@
 - İsim doğrulamalı kullanıcı onayı ve yetki atama akışı
 - Plaka doğrulamalı güvenli araç silme
 - Bildirim okundu/okunmadı sistemi
-- SQLite otomatik başlangıç ve periyodik yedekleme
+- PostgreSQL ile şifreli, periyodik ve doğrulanan yedekleme
 - Docker Compose ile API + Vue/nginx dağıtımı
 
 ## Teknoloji Yığını
@@ -33,7 +33,7 @@
 | Katman | Teknoloji |
 |---|---|
 | Backend | Python 3.14, FastAPI, Uvicorn |
-| Veri modeli | SQLAlchemy, SQLite |
+| Veri modeli | SQLAlchemy, PostgreSQL |
 | Kimlik doğrulama | HMAC imzalı bearer token |
 | Frontend | Vue 3, Vite, Composition API |
 | Grafikler | ApexCharts |
@@ -52,7 +52,7 @@ FastAPI :8000
   ↓
 SQLAlchemy
   ↓
-SQLite Docker volume: /data/ecofleet.db
+PostgreSQL Docker volume: ecofleet-postgres (yedekler: ecofleet-data)
   ↓
 Otomatik yedekler: /data/backups
 ```
@@ -61,7 +61,7 @@ Otomatik yedekler: /data/backups
 EcoFleet-Core/
 ├── main.py                 # FastAPI uygulaması, API uçları ve oturum kontrolü
 ├── EcoFleet.API/
-│   ├── database.py         # SQLAlchemy ve SQLite yedek motoru
+│   ├── database.py         # SQLAlchemy (PostgreSQL) bağlantısı
 │   └── models.py           # Kullanıcı, araç, KM, modül ve bildirim modelleri
 ├── EcoFleet.UI/
 │   ├── src/App.vue         # Ana uygulama orkestratörü
@@ -169,13 +169,33 @@ Bu dağıtım sabit demo hesabı veya sabit şifre oluşturmaz.
 
 Kullanıcı görüntüleme ve iletişim bilgileri admin/yetkili rollerine göre kısıtlanır.
 
+## Yerel geliştirme (Windows, PowerShell)
+
+Gereksinimler: Docker Desktop, Python 3.14, Node.js 22.
+
+```powershell
+python scripts/dev_env.py                      # .devdata/dev.env (sırlar; git'e girmez)
+docker compose -p ecofleet-dev --env-file .devdata/dev.env -f docker-compose.dev.yml up -d postgres
+python -m venv .devdata\venv314               # Python 3.14 ile
+.devdata\venv314\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
+.devdata\venv314\Scripts\python scripts\dev_server.py   # migration + yerel yönetici + API (8000)
+cd EcoFleet.UI; npm ci; npm run dev                        # arayüz (5173); /api -> 8000
+```
+
+Giriş: kullanıcı `yerel_yonetici`, kurum kodu `e2e`, parola `.devdata/dev.env` içindeki `E2E_PASSWORD`.
+
+## Testler
+
+Testler PostgreSQL'e karşı çalışır (`TEST_DATABASE_URL`, adı `test` içermeli). `pg_dump` / `pg_restore` gerektiren yedek testleri bu araçlar yoksa atlanır; CI ve Docker test imajında (`postgresql-client`, sunucuyla aynı majör sürüm) çalışırlar.
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql://ecofleet:<parola>@127.0.0.1:5435/ecofleet_test"
+.devdata\venv314\Scripts\python -m pytest
+```
+
 ## Veritabanı ve Yedekleme
 
-Varsayılan yerel SQLite dosyası:
-
-```text
-ecofleet.db
-```
+Uygulama yalnızca PostgreSQL ile çalışır. Yerel geliştirme veritabanı Docker ile `docker-compose.dev.yml` üzerinden 127.0.0.1:5435 adresinde açılır; yedekler `ECOFLEET_BACKUP_DIR` altına şifreli olarak yazılır.
 
 Docker içindeki veri yolu:
 
@@ -195,7 +215,7 @@ Yedekleme davranışı:
 
 | Değişken | Açıklama |
 |---|---|
-| `ECOFLEET_DATABASE_PATH` | SQLite dosya yolu |
+| `TEST_DATABASE_URL` | Testlerin PostgreSQL test veritabanı (adında `test` geçmelidir) |
 | `ECOFLEET_BACKUP_DIR` | Yedek klasörü |
 | `ECOFLEET_BACKUP_INTERVAL_SECONDS` | Otomatik yedek aralığı |
 | `ECOFLEET_ENV` | `production` ise güvenlik kontrolleri zorunlu olur (sır anahtarı, vb.) |
@@ -278,7 +298,7 @@ python scripts/migrate.py --check
 Mevcut bir veritabanını yeni bütünlük kurallarına karşı denetlemek için (ihlal varsa çıkış kodu 1 döner):
 
 ```powershell
-python scripts/check_integrity.py --url "sqlite:///C:/veri/ecofleet.db"
+python scripts/check_integrity.py --url "postgresql://kullanici:parola@127.0.0.1:5432/ecofleet"
 ```
 
 `create_all` mevcut tablolara yeni kısıt eklemez; eski kurulumlarda bu denetimi çalıştırıp ihlalleri temizlemek gerekir.
@@ -381,7 +401,7 @@ Docker Compose PostgreSQL 16 servisinden kullanılır:
 DATABASE_URL=postgresql://ecofleet:<şifre>@postgres:5432/ecofleet
 ```
 
-Yerel SQLite modu hala desteklenir. `DATABASE_URL` tanımlı değilse SQLite fallback kullanılır.
+SQLite artık desteklenmiyor. Eski bir SQLite kurulumunu taşımak için: `python scripts/migrate_sqlite_to_postgres.py --sqlite <dosya> --target <postgresql-url>` (hedef boş ve en son migration'da olmalı; işlem tek transaction'dır).
 
 ## OTP ve SMTP
 

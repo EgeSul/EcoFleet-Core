@@ -10,7 +10,8 @@ ignore = ["B008", "E712", "E741"]
 
 [tool.ruff.lint.per-file-ignores]
 # sys.path ayarı yapan betikler ve testler import sırasına bağlıdır
-"tests/*" = ["F403", "F405", "E402"]
+# tests/support.py, test modüllerine bilinçli olarak yeniden dışa aktarım yapar (import * ve kullanılmayan adlar)
+"tests/*" = ["F401", "F403", "F405", "E402"]
 "scripts/*" = ["E402"]
 "main.py" = ["E402"]
 "alembic/env.py" = ["E402"]

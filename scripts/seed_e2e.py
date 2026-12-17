@@ -2,7 +2,7 @@
 
 Kullanım (migration'dan sonra):
     python scripts/seed_e2e.py
-Hesap bilgileri: E2E_USERNAME (varsayılan e2e_admin), E2E_PASSWORD (varsayılan E2eSifre2026).
+Hesap bilgileri: E2E_USERNAME (varsayılan e2e_admin) ve E2E_PASSWORD (zorunlu; koda gömülü değer yoktur).
 """
 import os
 import sys
@@ -17,7 +17,9 @@ from services.tenant_service import TenantService  # noqa: E402
 
 SLUG = "e2e"
 USERNAME = os.getenv("E2E_USERNAME", "e2e_admin")
-PASSWORD = os.getenv("E2E_PASSWORD", "E2eSifre2026")
+PASSWORD = os.getenv("E2E_PASSWORD", "")
+if not PASSWORD:
+    raise SystemExit("E2E_PASSWORD tanımlı değil (yerel: .devdata/dev.env; CI: iş akışı ortam değişkeni).")
 
 
 def main() -> int:

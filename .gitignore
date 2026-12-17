@@ -32,3 +32,6 @@ Thumbs.db
 coverage.json
 .coverage
 .pytest_cache/
+
+# Yerel geliştirme: sırlar, yedekler ve veri (git'e girmez)
+.devdata/

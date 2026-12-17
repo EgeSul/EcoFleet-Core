@@ -88,7 +88,7 @@ services:
     security_opt: ["no-new-privileges:true"]
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:17-alpine
     container_name: ecofleet-postgres
     restart: unless-stopped
     environment:

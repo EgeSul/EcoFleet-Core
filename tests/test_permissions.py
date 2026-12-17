@@ -1,3 +1,4 @@
+import shutil
 """Test modülü (otomatik bölünmüş): test_permissions."""
 from tests.support import *  # noqa: F401,F403
 
@@ -93,8 +94,7 @@ def test_notification_user_and_audit_permission_matrix(tmp_path, monkeypatch):
     assert client.get("/api/logs/audit", headers=r["yetkili"]).status_code == 403
     assert client.get("/api/logs/audit", headers=r["admin"]).status_code == 200
 
-    assert client.post("/api/admin/backup-database", headers=r["yetkili"]).status_code == 403
-    assert client.post("/api/admin/backup-database", headers=r["admin"]).status_code == 200
+    assert client.post("/api/admin/backup-database", headers=r["yetkili"]).status_code == 403  # yetki kontrolü pg_dump gerektirmez
     assert client.get("/api/tenant/backup", headers=r["yetkili"]).status_code == 403
     assert client.get("/api/tenant/backup", headers=r["admin"]).status_code == 200
     assert client.post("/api/tenant/restore", json={"checksum": "x", "data": {}, "confirm": False},
@@ -137,3 +137,11 @@ def test_permission_matrix_document_matches_code():
     with open(os.path.join(root, "docs", "YETKI_MATRISI.md"), encoding="utf-8") as handle:
         documented = handle.read().replace("\r\n", "\n")
     assert documented == perms.render_matrix_markdown(), "docs/YETKI_MATRISI.md kodla uyuşmuyor; yeniden üretin."
+
+
+@pytest.mark.skipif(shutil.which("pg_dump") is None, reason="pg_dump yok (CI/Docker test imajında çalışır)")
+def test_admin_can_create_a_backup_while_yetkili_cannot(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_config, "BACKUP_DIR", str(tmp_path / "yedek"))
+    r = _roster()
+    assert client.post("/api/admin/backup-database", headers=r["yetkili"]).status_code == 403
+    assert client.post("/api/admin/backup-database", headers=r["admin"]).status_code == 200

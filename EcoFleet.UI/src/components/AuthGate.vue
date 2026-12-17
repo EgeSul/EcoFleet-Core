@@ -49,7 +49,6 @@
         <div v-if="otpRequired" class="form-group mt-2">
           <label><i class="fas fa-envelope-open-text"></i> E-posta Doğrulama Kodu</label>
           <input type="text" inputmode="numeric" v-model="loginForm.otp" placeholder="6 haneli kod" @keyup.enter="handleLogin" />
-          <small v-if="demoOtp" class="text-muted">Sunum demo kodu: {{ demoOtp }}</small>
         </div>
 
         <p v-if="loginError" class="login-error"><i class="fas fa-exclamation-triangle"></i> {{ loginError }}</p>
@@ -124,7 +123,6 @@ const authLoading = ref(false);
 const loginError = ref('');
 const regSuccess = ref('');
 const otpRequired = ref(false);
-const demoOtp = ref('');
 
 const loginForm = reactive({ identifier: '', password: '', otp: '', tenant_slug: '' });
 const regForm = reactive({ tenant_slug: '', full_name: '', username: '', email: '', phone: '', unit: '', title: '', password: '', photo: '' });
@@ -143,7 +141,6 @@ const handleLogin = async () => {
     });
     if (res.otp_required) {
       otpRequired.value = true;
-      demoOtp.value = res.demo_code || '';
       loginError.value = res.message;
       return;
     }

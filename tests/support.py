@@ -3,8 +3,9 @@ import base64
 import glob
 import json
 import os
-import sqlite3
+import contextlib
 import subprocess
+import uuid
 
 import yaml
 import re
@@ -15,15 +16,25 @@ from fastapi.testclient import TestClient
 from datetime import datetime, timedelta
 
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 # Proje ana dizinini Python yoluna ekle
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 os.environ.setdefault("ECOFLEET_BACKUP_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")  # testler şifreli yedek üretebilsin
+
+# PostgreSQL test veritabanı. Testler tabloları boşaltır ve yeniden oluşturur; bu yüzden gerçek veritabanına
+# karşı çalışmamak için adında 'test' geçmeyen bir URL reddedilir.
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "").strip()
+if not TEST_DATABASE_URL:
+    raise RuntimeError("TEST_DATABASE_URL tanımlı değil (PostgreSQL test veritabanı). Bkz. README: Testler.")
+_TEST_URL = make_url(TEST_DATABASE_URL)
+if _TEST_URL.get_backend_name() != "postgresql" or "test" not in (_TEST_URL.database or "").lower():
+    raise RuntimeError("TEST_DATABASE_URL PostgreSQL olmalı ve veritabanı adı 'test' içermeli.")
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL  # uygulama (database.py) bu test veritabanına bağlanır
 import main
 import models
 from core import config as app_config
@@ -38,15 +49,8 @@ from core import permissions as perms
 from fastapi.routing import APIRoute
 import routers as routers_pkg
 from routers import admin as admin_router, modules as modules_router, notifications as notif_router, tenants as tenants_router2, users as users_router, vehicles as vehicles_router
-from database import enable_sqlite_foreign_keys, get_db
+from database import engine as TEST_ENGINE, get_db
 
-# Gerçek veritabanına dokunmadan tamamen RAM üzerinde çalışan geçici test DB
-TEST_ENGINE = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-enable_sqlite_foreign_keys(TEST_ENGINE)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=TEST_ENGINE)
 
 
@@ -89,11 +93,12 @@ def ensure_tenants(db):
 @pytest.fixture(autouse=True)
 def setup_clean_db():
     """Her testten önce tertemiz tablolar ve iki ayrı şirketin adminini hazırlar."""
-    models.Base.metadata.drop_all(bind=TEST_ENGINE)
-    models.Base.metadata.create_all(bind=TEST_ENGINE)
+    _ensure_schema()
+    _truncate_all()
 
     db = TestingSessionLocal()
     ensure_tenants(db)
+    _sync_sequences()  # sabit kimlikli (1, 2) kurumlardan sonra otomatik kimlik sayacı ilerletilir
 
     admin_a = models.User(
         tenant_id=1,
@@ -469,24 +474,85 @@ def _reset_token_from_log(monkeypatch):
 # 24. FAZ 8: MIGRATION, İNDEKS PLANLARI, SAYFALAMA, TOPLU YAZMA
 
 
-def _run_migrate(db_path, *args):
+def _run_migrate(db_url, *args):
     """Migration'ı ayrı bir süreçte, verilen veritabanı üzerinde çalıştırır (uygulama veritabanına dokunmaz)."""
-    env = {**os.environ, "ECOFLEET_DATABASE_PATH": str(db_path)}
-    env.pop("DATABASE_URL", None)
+    env = {**os.environ, "DATABASE_URL": db_url, "PYTHONIOENCODING": "utf-8"}
     return subprocess.run(
         [sys.executable, os.path.join(ROOT_DIR, "scripts", "migrate.py"), *args],
-        env=env, capture_output=True, text=True, cwd=ROOT_DIR,
+        env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=ROOT_DIR,
     )
 
 
-def _sqlite_scalar(db_path, sql, params=()):
-    connection = sqlite3.connect(str(db_path))
+def _ensure_schema():
+    """Test veritabanındaki tabloları bir kez (oturum başına) modellere göre yeniden kurar."""
+    global _SCHEMA_READY
+    if not globals().get("_SCHEMA_READY"):
+        models.Base.metadata.drop_all(bind=TEST_ENGINE)
+        models.Base.metadata.create_all(bind=TEST_ENGINE)
+        _SCHEMA_READY = True
+
+
+def _truncate_all():
+    tables = ", ".join(f'"{table.name}"' for table in models.Base.metadata.sorted_tables)
+    with TEST_ENGINE.begin() as connection:
+        connection.execute(text(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
+
+
+def _sync_sequences():
+    """Elle verilen kimliklerden sonra otomatik kimlik sayacını en büyük kimliğin ardına taşır."""
+    with TEST_ENGINE.begin() as connection:
+        for table in models.Base.metadata.sorted_tables:
+            key = list(table.primary_key.columns)
+            if len(key) == 1 and str(key[0].type) == "INTEGER":
+                connection.execute(text(
+                    f"SELECT setval(pg_get_serial_sequence('{table.name}', '{key[0].name}'), "
+                    f"COALESCE((SELECT MAX({key[0].name}) FROM \"{table.name}\"), 0) + 1, false)"
+                ))
+
+
+def _admin_url():
+    """Yeni geçici veritabanları oluşturmak için sunucunun 'postgres' bakım veritabanı."""
+    return _TEST_URL.set(database="postgres")
+
+
+@contextlib.contextmanager
+def scratch_database(label="scratch"):
+    """Testlere özel, geçici bir PostgreSQL veritabanı. İş bitince silinir. URL (parola dahil) döner."""
+    name = f"ecofleet_test_{label}_{uuid.uuid4().hex[:10]}"
+    admin = create_engine(_admin_url(), isolation_level="AUTOCOMMIT")
     try:
-        rows = connection.execute(sql, params).fetchall()
-        connection.commit()  # yazma sorguları (INSERT/ALTER/DROP) kalıcı olsun
-        return rows
+        with admin.connect() as connection:
+            connection.execute(text(f'CREATE DATABASE "{name}"'))
+        yield _TEST_URL.set(database=name).render_as_string(hide_password=False)
     finally:
-        connection.close()
+        with admin.connect() as connection:
+            connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+@pytest.fixture
+def scratch_url():
+    with scratch_database("fixture") as url:
+        yield url
+
+
+def pg_run(url, sql):
+    """DDL/DML komutunu otomatik işlemle çalıştırır (ALTER/DROP gibi sorgular kalıcı olsun)."""
+    engine = create_engine(url, isolation_level="AUTOCOMMIT")
+    try:
+        with engine.connect() as connection:
+            connection.execute(text(sql))
+    finally:
+        engine.dispose()
+
+
+def pg_rows(url, sql):
+    engine = create_engine(url)
+    try:
+        with engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text(sql)).fetchall()]
+    finally:
+        engine.dispose()
 
 
 
@@ -498,8 +564,12 @@ def _sqlite_scalar(db_path, sql, params=()):
 
 
 def _plan(sql):
-    with TEST_ENGINE.connect() as connection:
-        return " ".join(str(row) for row in connection.exec_driver_sql("EXPLAIN QUERY PLAN " + sql).fetchall())
+    """Sorgu planı. Küçük test tablolarında planlayıcı tablo taramasını seçebileceği için indeks kullanımı zorlanır."""
+    with TEST_ENGINE.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+        connection.exec_driver_sql("SET LOCAL enable_bitmapscan = off")  # sıralamayı indeks taraması verir
+        rows = connection.exec_driver_sql("EXPLAIN " + sql).fetchall()
+    return "\n".join(str(row[0]) for row in rows)
 
 
 
@@ -513,21 +583,15 @@ def _plan(sql):
 
 
 # 25. FAZ 9: YEDEKLEME STRATEJİLERİ (şifreleme, tam yedek, dış kopya, saklama, prova, sağlık)
-def _make_sqlite(path, rows=3):
-    connection = sqlite3.connect(str(path))
-    connection.execute("CREATE TABLE notlar (id INTEGER PRIMARY KEY, metin TEXT)")
-    connection.executemany("INSERT INTO notlar (metin) VALUES (?)", [(f"n{i}",) for i in range(rows)])
-    connection.commit()
-    connection.close()
-    return f"sqlite:///{path.as_posix()}"
+def _make_source_db(url, rows=3):
+    pg_run(url, "CREATE TABLE notlar (id SERIAL PRIMARY KEY, metin TEXT NOT NULL)")
+    for index in range(rows):
+        pg_run(url, f"INSERT INTO notlar (metin) VALUES ('n{index}')")
+    return url
 
 
-def _count_notlar(path):
-    connection = sqlite3.connect(str(path))
-    try:
-        return connection.execute("SELECT COUNT(*) FROM notlar").fetchone()[0]
-    finally:
-        connection.close()
+def _count_notlar(url):
+    return pg_rows(url, "SELECT COUNT(*) FROM notlar")[0][0]
 
 
 
@@ -568,4 +632,4 @@ from loguru import logger as _test_logger  # noqa: E402
 _test_logger.remove()
 _test_logger.add(sys.stderr, level="WARNING")
 
-__all__ = ['APIRoute', 'HttpMetrics', 'IntegrityError', 'PLATFORM_FILES', 'PLATFORM_HEADERS', 'PLATFORM_KEY', 'PRE_AUTH_FUNCTIONS', 'PUBLIC_ENDPOINTS', 'ROOT_DIR', 'SELF_SERVICE_ENDPOINTS', 'StaticPool', 'TEST_ENGINE', 'TestClient', 'TestingSessionLocal', '_age_sessions', '_bearer', '_count_notlar', '_create_direct', '_expect_ok', '_expect_violation', '_isolated_backup_dir', '_lock_state', '_make_sqlite', '_plan', '_production_env', '_relaxed_login_limits', '_relaxed_session_limit', '_reset_token_from_log', '_roster', '_route_permission_calls', '_run_migrate', '_session_row_by_refresh', '_set_lock', '_sqlite_scalar', '_tenant_a_resources', '_user', '_user_id', 'admin_router', 'app_config', 'app_settings', 'ast', 'auth_router_module', 'backup_mod', 'base64', 'client', 'create_engine', 'crypto_mod', 'datetime', 'enable_sqlite_foreign_keys', 'ensure_tenants', 'event', 'get_db', 'glob', 'hash_token', 'json', 'login_as', 'mailer', 'main', 'models', 'modules_router', 'notif_router', 'os', 'override_get_db', 'perms', 'plans', 'platform_enabled', 'pytest', 're', 'routers_pkg', 'sessionmaker', 'setup_clean_db', 'sqlite3', 'subprocess', 'sys', 'tenants_router2', 'text', 'timedelta', 'users_router', 'vehicles_router', 'yaml']
+__all__ = [name for name in list(globals()) if not name.startswith('__')]

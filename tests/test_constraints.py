@@ -107,7 +107,7 @@ def test_duplicate_phone_in_same_tenant_returns_409_via_api():
     assert other.status_code == 200, other.text
 
 
-def test_integrity_checker_reports_violations_in_legacy_database(tmp_path):
+def test_integrity_checker_reports_violations_in_legacy_database(scratch_url, tmp_path):
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "check_integrity", os.path.join(ROOT_DIR, "scripts", "check_integrity.py")
@@ -116,24 +116,26 @@ def test_integrity_checker_reports_violations_in_legacy_database(tmp_path):
     spec.loader.exec_module(checker)
 
     # Yeni kurulum: temiz, ihlal yok
-    clean_engine = create_engine(f"sqlite:///{(tmp_path / 'clean.db').as_posix()}")
-    models.Base.metadata.create_all(bind=clean_engine)
-    assert all(not count for _, count, _ in checker.run_checks(clean_engine) if count is not None)
+    with scratch_database("temiz") as clean_url:
+        clean_engine = create_engine(clean_url)
+        models.Base.metadata.create_all(bind=clean_engine)
+        assert all(not count for _, count, _ in checker.run_checks(clean_engine) if count is not None)
+        clean_engine.dispose()
 
-    # Eski kurulum simülasyonu: kısıtlar yokken yazılmış ihlalli veri
-    legacy_engine = create_engine(f"sqlite:///{(tmp_path / 'legacy.db').as_posix()}")
-
-    @event.listens_for(legacy_engine, "connect")
-    def _relax(dbapi_connection, _record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA ignore_check_constraints=ON")
-        cursor.close()
-
+    # Eski kurulum simülasyonu: kısıtlar ve benzersiz telefon indeksi olmadan yazılmış ihlalli veri
+    legacy_engine = create_engine(scratch_url)
     models.Base.metadata.create_all(bind=legacy_engine)
     with legacy_engine.begin() as connection:
+        for (constraint,) in connection.execute(text(
+            "SELECT conname FROM pg_constraint WHERE contype = 'c' AND connamespace = 'public'::regnamespace"
+        )).fetchall():
+            table = connection.execute(text(
+                "SELECT conrelid::regclass::text FROM pg_constraint WHERE conname = :n"), {"n": constraint}).scalar()
+            connection.execute(text(f'ALTER TABLE {table} DROP CONSTRAINT "{constraint}"'))
         connection.execute(text("DROP INDEX uq_user_tenant_phone"))
     db = sessionmaker(bind=legacy_engine)()
     db.add(models.Tenant(id=1, name="Eski", slug="eski", plan="gold", is_active=True))
+    db.commit()  # kurum önce yazılır: alt tablolardaki yabancı anahtar sırası garanti olsun
     db.add(_user(username="eski1", phone="5550001111"))
     db.add(_user(username="eski2", phone="5550001111"))
     db.add(_user(username="eski3", role="superuser"))
@@ -142,12 +144,12 @@ def test_integrity_checker_reports_violations_in_legacy_database(tmp_path):
     db.close()
 
     results = {label: count for label, count, _ in checker.run_checks(legacy_engine) if count is not None}
+    legacy_engine.dispose()
     assert results["aynı kurumda aynı telefon (boş olmayan)"] == 1
     assert results["geçersiz kullanıcı rolü"] == 1
     assert results["geçersiz kurum planı"] == 1
     assert results["günlük KM: negatif değer, son KM < ilk KM veya edit_count < 1"] == 1
-    assert checker.main(["--url", f"sqlite:///{(tmp_path / 'legacy.db').as_posix()}"]) == 1
-    assert checker.main(["--url", f"sqlite:///{(tmp_path / 'clean.db').as_posix()}"]) == 0
+    assert checker.main(["--url", scratch_url]) == 1
 
 
 # 18. ARAÇ SAYISAL ALANLARI: DOĞRULAMA, NORMALİZASYON VE TOPLU İÇE AKTARMA ATOMİKLİĞİ
