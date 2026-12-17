@@ -235,44 +235,25 @@ def test_invitation_is_single_use_hashed_expiring_and_tenant_aware(platform_enab
     client.post("/api/platform/tenants/1/reactivate", headers=PLATFORM_HEADERS)
 
 
-def test_user_seat_quota_by_plan_is_enforced_and_freed_by_deactivation(monkeypatch):
-    monkeypatch.setitem(plans.PLAN_LIMITS, "demo", {"users": 2, "vehicles": 50})
-    _, headers_a = login_as("admin_a")  # 1 koltuk
-    assert _create_direct(headers_a, username="kota_1").status_code == 200  # 2 koltuk
-    blocked = _create_direct(headers_a, username="kota_2")
-    assert blocked.status_code == 403 and "kotası" in blocked.json()["detail"]
-    invite = client.post("/api/users/invitations", headers=headers_a,
-                         json={"email": "kota@firma-a.com", "full_name": "Kota Davet", "role": "personel"})
-    assert invite.status_code == 403
-
-    uid = _user_id("kota_1")
-    deactivated = client.post(f"/api/users/{uid}/status", headers=headers_a,
-                              json={"action": "deactivate", "confirm_full_name": "Personel X"})
-    assert deactivated.status_code == 200, deactivated.text
-    assert _create_direct(headers_a, username="kota_2").status_code == 200
-
-
-def test_vehicle_quota_blocks_new_records_and_bulk_import_is_atomic(monkeypatch):
-    monkeypatch.setitem(plans.PLAN_LIMITS, "demo", {"users": 5, "vehicles": 2})
+def test_user_count_is_not_limited_by_plan():
     _, headers_a = login_as("admin_a")
-    first = client.post("/api/vehicles/save", json={"plate": "34 QK 1"}, headers=headers_a)
-    assert first.status_code == 200
-    assert client.post("/api/vehicles/save", json={"plate": "34 QK 2"}, headers=headers_a).status_code == 200
-    third = client.post("/api/vehicles/save", json={"plate": "34 QK 3"}, headers=headers_a)
-    assert third.status_code == 403 and "kotası" in third.json()["detail"]
+    for index in range(6):  # eski demo planı 5 kullanıcıyla sınırlıydı; artık sınır yok
+        assert _create_direct(headers_a, username=f"sinirsiz_{index}").status_code == 200
 
-    # Mevcut aracı güncellemek kotaya takılmaz
-    upd = client.post("/api/vehicles/save", json={"id": first.json()["vehicle"]["id"], "plate": "34 QK 1", "km": "5"},
-                      headers=headers_a)
-    assert upd.status_code == 200
 
-    # Yeni iki satır birden eklenemez; hiçbir satır yazılmaz
-    bulk = client.post("/api/vehicles/bulk-upsert", headers=headers_a,
-                       json={"rows": [{"plate": "34 QK 3"}, {"plate": "34 QK 4"}]})
-    assert bulk.status_code == 403
-    assert len(client.get("/api/vehicles", headers=headers_a).json()) == 2
+def test_vehicle_count_is_not_limited_and_1000_vehicles_import_in_one_request():
+    _, headers_a = login_as("admin_a")
+    rows = [{"plate": f"48 LMT {index:04d}", "km": str(index)} for index in range(1000)]
+    response = client.post("/api/vehicles/bulk-upsert", json={"rows": rows}, headers=headers_a)
+    assert response.status_code == 200, response.text
+    assert client.get("/api/vehicles?limit=1", headers=headers_a).headers["X-Total-Count"] == "1000"
 
-    # Yalnızca mevcut plakaları güncelleyen toplu işlem kotaya takılmaz
-    ok_bulk = client.post("/api/vehicles/bulk-upsert", headers=headers_a,
-                          json={"rows": [{"plate": "34 QK 1", "km": "9"}]})
-    assert ok_bulk.status_code == 200, ok_bulk.text
+
+def test_bulk_import_request_size_is_capped_for_illogical_payloads():
+    _, headers_a = login_as("admin_a")
+    rows = [{"plate": f"48 CAP {index:05d}"} for index in range(5001)]
+    response = client.post("/api/vehicles/bulk-upsert", json={"rows": rows}, headers=headers_a)
+    assert response.status_code == 422
+    assert client.get("/api/vehicles", headers=headers_a).json() == []  # hiçbir satır yazılmadı
+
+

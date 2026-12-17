@@ -72,7 +72,7 @@ EcoFleet-Core/
 ├── EcoFleet.UI/Dockerfile  # Vue build + nginx imajı
 ├── EcoFleet.UI/nginx.conf  # SPA yönlendirme ve API proxy
 ├── requirements.txt        # Python bağımlılıkları
-├── start_all.bat           # Yerel Windows hızlı başlatma
+├── baslat.bat           # Yerel Windows hızlı başlatma
 └── README.md
 ```
 
@@ -151,10 +151,10 @@ npm run dev -- --host 127.0.0.1 --port 5173
 ### Tek komut Windows başlatma
 
 ```powershell
-.\start_all.bat
+.\baslat.bat
 ```
 
-`start_all.bat` yerel geliştirme için `.venv` ve npm bağımlılıklarını otomatik kurar, ardından API ve Vite sunucularını başlatır. Docker Compose çalışıyorsa 5173 çakışmasını önlemek için önce `docker compose down` komutunu kullanın.
+`baslat.bat` yerel geliştirme için `.venv` ve npm bağımlılıklarını otomatik kurar, ardından API ve Vite sunucularını başlatır. Docker Compose çalışıyorsa 5173 çakışmasını önlemek için önce `docker compose down` komutunu kullanın.
 
 ## İlk Kullanıcı ve Rol Akışı
 
@@ -168,6 +168,13 @@ Bu dağıtım sabit demo hesabı veya sabit şifre oluşturmaz.
 6. Admin rolü yalnız mevcut admin tarafından verilebilir.
 
 Kullanıcı görüntüleme ve iletişim bilgileri admin/yetkili rollerine göre kısıtlanır.
+
+## Tek tıkla çalıştırma (Windows)
+
+- `baslat.bat`: Docker'ı, PostgreSQL'i, Python ve npm paketlerini hazırlar; API'yi ve arayüzü açar; deneme projesini yükler ve tarayıcıda arayüzü açar.
+- `durdur.bat`: API ve arayüz pencerelerini kapatır, PostgreSQL'i durdurur (veriler korunur).
+
+Deneme projesi: 50 araç ve tüm modüller (arıza, yakıt, muayene, kaza, bakım, lastik, sigorta, tahsis, kullanım, ihale ve doğrudan temin). Veri `deneme-veri/deneme.json` içinde; `python scripts/generate_demo_data.py` ile yeniden üretilir.
 
 ## Yerel geliştirme (Windows, PowerShell)
 

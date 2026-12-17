@@ -1,6 +1,9 @@
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+# Tek istekte en fazla toplu satır: büyük ama mantıklı yüklemelere (1000+ araç) izin verir, sınırsız payload'ı engeller
+MAX_BULK_ROWS = 5000
 
 
 # --- DTO ŞEMALARI ---
@@ -25,7 +28,7 @@ class UserApprovalAction(BaseModel):
 
 
 class BulkVehiclesRequest(BaseModel):
-    rows: List[Dict[str, Any]]
+    rows: List[Dict[str, Any]] = Field(max_length=MAX_BULK_ROWS)
 
 
 class ModuleRecordRequest(BaseModel):
@@ -35,7 +38,7 @@ class ModuleRecordRequest(BaseModel):
 
 class BulkModuleRequest(BaseModel):
     module_key: str
-    rows: List[Dict[str, Any]]
+    rows: List[Dict[str, Any]] = Field(max_length=MAX_BULK_ROWS)
 
 class LoginRequest(BaseModel):
     identifier: str  # Kullanıcı adı, E-posta veya Telefon numarası

@@ -42,6 +42,9 @@ def ensure(path: str = ENV_PATH) -> dict:
         "ECOFLEET_CORS_ORIGINS": "http://127.0.0.1:5173,http://localhost:5173",
         "E2E_USERNAME": "yerel_yonetici",
         "E2E_PASSWORD": secrets.token_urlsafe(16),
+        "ECOFLEET_PLATFORM_KEY": secrets.token_urlsafe(32),  # yerel kurum açma (deneme projesi için)
+        "DENEME_USERNAME": "deneme_admin",
+        "DENEME_PASSWORD": "Deneme-" + secrets.token_urlsafe(10) + "2026",  # harf + rakam (parola politikası)
     }
     values = {key: existing.get(key) or value for key, value in generated.items()}
     values.update({key: val for key, val in existing.items() if key not in values})

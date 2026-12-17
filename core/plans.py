@@ -1,7 +1,9 @@
-# Plan başına kota sınırları. None = sınırsız.
-PLAN_LIMITS: dict[str, dict[str, int | None]] = {
-    "demo": {"users": 5, "vehicles": 50},
-    "basic": {"users": 50, "vehicles": 1000},
-    "pro": {"users": 200, "vehicles": 5000},
+# Plan başına kota. None = sınırsız (karar: araç ve kullanıcı sayısında limit yok).
+# Plan alanı faturalama/özellik ayrımı için korunur; sayı sınırı gerektiğinde buradan değer verilir.
+# Mantık dışı büyüklükteki istekler (ör. tek seferde 5000'den fazla toplu satır) ayrıca şema seviyesinde sınırlanır.
+PLAN_LIMITS = {
+    "demo": {"users": None, "vehicles": None},
+    "basic": {"users": None, "vehicles": None},
+    "pro": {"users": None, "vehicles": None},
     "enterprise": {"users": None, "vehicles": None},
 }
