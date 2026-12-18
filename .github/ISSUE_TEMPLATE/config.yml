@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Güvenlik açığı bildirimi
+    url: https://github.com/EgeSul/EcoFleet-Core/security/policy
+    about: Güvenlik açıklarını herkese açık issue ile paylaşmayın. Yönergeler SECURITY.md dosyasındadır.
+  - name: Katkı rehberi
+    url: https://github.com/EgeSul/EcoFleet-Core/blob/main/CONTRIBUTING.md
+    about: Geliştirme ortamı, kontroller ve kodlama kuralları.
