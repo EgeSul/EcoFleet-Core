@@ -4,7 +4,7 @@ Araç envanteri, arıza ve bakım, yakıt, sigorta ve muayene takibi, kilometre 
 
 **Kimler için?** Çok araçlı kurumlar ve filo yöneticileri: her aracın kaydını tutmak, süresi yaklaşan sigorta, muayene ve vizeleri görmek, yakıt ve bakım maliyetini izlemek isteyenler.
 
-![License](https://img.shields.io/badge/License-MIT-yellow.svg)
+![License](https://img.shields.io/badge/License-Proprietary-red.svg)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?logo=fastapi&logoColor=white)
 ![Vue.js](https://img.shields.io/badge/Vue.js-3.x-4FC08D?logo=vuedotjs&logoColor=white)
@@ -406,7 +406,7 @@ docker compose ps
 
 ## Lisans
 
-Bu proje MIT Lisansı ile yayımlanabilir; ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
+Bu yazılım tescilli lisansla yayımlanmıştır; tüm hakları saklıdır. Kullanım, kopyalama, değiştirme, dağıtım veya satış için lisans verenin yazılı izni gerekir. Ayrıntılar için [LICENSE](LICENSE) dosyasına bakın. Bu lisanstan önce MIT ile yayımlanmış sürümlerin koşulları için LICENSE dosyasının 7. bölümüne bakın.
 
 ## SaaS Hazırlık Katmanı
 
