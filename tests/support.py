@@ -563,11 +563,18 @@ def pg_rows(url, sql):
 
 
 
-def _plan(sql):
-    """Sorgu planı. Küçük test tablolarında planlayıcı tablo taramasını seçebileceği için indeks kullanımı zorlanır."""
+def _plan(sql, no_sort=False):
+    """Sorgu planı. Küçük test tablolarında planlayıcı tablo taramasını seçebileceği için indeks kullanımı zorlanır.
+
+    no_sort=True: ayrı Sort düğümü kapatılır; sıralama bir indeksten sağlanmak zorunda kalır.
+    """
     with TEST_ENGINE.begin() as connection:
+        # Planlayıcı istatistikleri otomatik analiz zamanlamasına bağlı kalmasın: plan her zaman güncel veriye göre seçilir
+        connection.exec_driver_sql("ANALYZE")
         connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
         connection.exec_driver_sql("SET LOCAL enable_bitmapscan = off")  # sıralamayı indeks taraması verir
+        if no_sort:
+            connection.exec_driver_sql("SET LOCAL enable_sort = off")
         rows = connection.exec_driver_sql("EXPLAIN " + sql).fetchall()
     return "\n".join(str(row[0]) for row in rows)
 

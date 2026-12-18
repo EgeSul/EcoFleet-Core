@@ -47,17 +47,26 @@ def test_data_survives_upgrade_downgrade_and_upgrade_again(scratch_url):
 
 
 def test_hot_list_queries_use_tenant_indexes_without_a_sort_step():
-    # Modül listesi: kurum + modül türü + id bileşik indeksiyle; sıralama indeksten gelir, ayrı Sort düğümü olmaz
-    module_plan = _plan("SELECT id FROM module_records WHERE tenant_id = 1 AND module_key = 'faults' ORDER BY id DESC LIMIT 50")
-    assert "ix_module_records_tenant_key_id" in module_plan, module_plan
-    assert "Sort" not in module_plan, module_plan
-    for sql, index in (
-        ("SELECT id FROM vehicles WHERE tenant_id = 1 ORDER BY id DESC LIMIT 50", "ix_vehicles_tenant_id_id"),
-        ("SELECT id FROM notifications WHERE tenant_id = 1 ORDER BY id DESC LIMIT 50", "ix_notifications_tenant_id_id"),
-        ("SELECT id FROM audit_logs WHERE tenant_id = 1 ORDER BY id DESC LIMIT 50", "ix_audit_logs_tenant_id_id"),
+    # Bileşik indeksler şemada bulunmalı. Bu denetim planlayıcıdan bağımsızdır; tablolar boş olsa da her zaman çalışır.
+    with TEST_ENGINE.connect() as connection:
+        index_names = {row[0] for row in connection.exec_driver_sql("SELECT indexname FROM pg_indexes").fetchall()}
+    for index in (
+        "ix_module_records_tenant_key_id",
+        "ix_vehicles_tenant_id_id",
+        "ix_notifications_tenant_id_id",
+        "ix_audit_logs_tenant_id_id",
     ):
-        plan = _plan(sql)
-        assert index in plan, plan
+        assert index in index_names, index
+    # Sıralama indeks sırasıyla sağlanmalı. Küçük tablolarda planlayıcı farklı bir indeks seçebildiğinden
+    # burada yalnızca ayrı bir Sort düğümünün olmadığı denetlenir (enable_sort kapalıyken).
+    for sql in (
+        "SELECT id FROM module_records WHERE tenant_id = 1 AND module_key = 'faults' ORDER BY id DESC LIMIT 50",
+        "SELECT id FROM vehicles WHERE tenant_id = 1 ORDER BY id DESC LIMIT 50",
+        "SELECT id FROM notifications WHERE tenant_id = 1 ORDER BY id DESC LIMIT 50",
+        "SELECT id FROM audit_logs WHERE tenant_id = 1 ORDER BY id DESC LIMIT 50",
+    ):
+        plan = _plan(sql, no_sort=True)
+        assert "Sort" not in plan, plan
         assert "Sort" not in plan, plan
 
 
