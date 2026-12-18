@@ -1,6 +1,7 @@
 """Deneme filo projesi yükleyicisi: 50 araç, tüm modüller, tekrar çalıştırılabilirlik ve kiracı izolasyonu."""
 import importlib.util
 import os
+import secrets
 
 from core import config as app_config
 from tests.support import *  # noqa: F401,F403
@@ -10,7 +11,8 @@ _spec = importlib.util.spec_from_file_location("seed_demo", os.path.join(ROOT_DI
 seed_demo = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(seed_demo)
 
-DENEME_PASSWORD = "Deneme-Kurum-2026-Guclu"
+# Test anında üretilir; kodda sabit parola bulunmaz. Harf + rakam içerir (parola politikası).
+DENEME_PASSWORD = "Deneme-" + secrets.token_urlsafe(10) + "2026"
 
 
 class _TestHttp:
