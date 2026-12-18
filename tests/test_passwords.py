@@ -55,6 +55,7 @@ def test_account_locks_after_repeated_failures_and_escalates(monkeypatch):
     # Kilitliyken doğru parola da kabul edilmez; aynı kısıtlı yanıt döner
     locked = client.post("/api/auth/login", json={"identifier": "admin_a", "password": "GucluSifre123"})
     assert locked.status_code == 429
+    assert "Retry-After" not in locked.headers  # hesap kilidi süresini istemciye açıklamaz
 
     # Kilit süresi dolunca giriş yeniden mümkün; başarı sayaçları sıfırlar
     _set_lock("admin_a", locked_until=(utcnow() - timedelta(minutes=1)).isoformat())

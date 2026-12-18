@@ -29,6 +29,19 @@ router = APIRouter()
 
 GENERIC_LOGIN_ERROR = "Kullanıcı adı veya şifre hatalı!"
 THROTTLE_MESSAGE = "Çok fazla deneme yapıldı. Lütfen bir süre sonra tekrar deneyin."
+
+
+def _rate_limited(limiter, key: str, window_seconds: int) -> HTTPException:
+    """Hız sınırı aşıldığında 429 üretir; Retry-After ile istemciye ne kadar bekleyeceği söylenir.
+
+    Yalnızca istemcinin kendi denemelerini sınırlayan limitlerde kullanılır (kimlik + IP).
+    Hesap kilidinde kullanılmaz: kilit süresi bilgisi hesap varlığını açığa çıkarabilir.
+    """
+    return HTTPException(
+        status_code=429,
+        detail=THROTTLE_MESSAGE,
+        headers={"Retry-After": str(limiter.retry_after(key, window_seconds))},
+    )
 GENERIC_RESET_MESSAGE = "Bu bilgilerle eşleşen bir hesap varsa, parola sıfırlama bağlantısı gönderildi."
 DUMMY_HASH = ph.hash(secrets.token_urlsafe(16))  # kullanıcı yokken de aynı süre harcanır (zamanlama sızıntısı yok)
 
@@ -69,8 +82,9 @@ def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     client_ip = _client_ip(request)
 
     # Kimlik + IP başına hız sınırı: kimlik var olsun ya da olmasın aynı kurallar uygulanır
-    if not login_limiter.hit(f"login|{client_ip}|{ident_low}", app_config.LOGIN_MAX_ATTEMPTS, app_config.LOGIN_WINDOW_SECONDS):
-        raise HTTPException(status_code=429, detail=THROTTLE_MESSAGE)
+    login_key = f"login|{client_ip}|{ident_low}"
+    if not login_limiter.hit(login_key, app_config.LOGIN_MAX_ATTEMPTS, app_config.LOGIN_WINDOW_SECONDS):
+        raise _rate_limited(login_limiter, login_key, app_config.LOGIN_WINDOW_SECONDS)
 
     raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
     tenant = None
@@ -459,8 +473,9 @@ def request_password_reset(data: PasswordResetRequest, request: Request, db: Ses
     """Her durumda aynı yanıt döner; hesap var/yok bilgisi sızmaz."""
     ident_low = data.identifier.strip().lower()
     client_ip = _client_ip(request)
-    if not reset_limiter.hit(f"reset|{client_ip}|{ident_low}", app_config.RESET_REQUEST_LIMIT, app_config.LOGIN_WINDOW_SECONDS):
-        raise HTTPException(status_code=429, detail=THROTTLE_MESSAGE)
+    reset_key = f"reset|{client_ip}|{ident_low}"
+    if not reset_limiter.hit(reset_key, app_config.RESET_REQUEST_LIMIT, app_config.LOGIN_WINDOW_SECONDS):
+        raise _rate_limited(reset_limiter, reset_key, app_config.LOGIN_WINDOW_SECONDS)
 
     raw_slug = TenantService.get_requested_slug(request, data.tenant_slug)
     query = db.query(models.User).filter(
