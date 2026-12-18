@@ -35,3 +35,7 @@ coverage.json
 
 # Yerel geliştirme: sırlar, yedekler ve veri (git'e girmez)
 .devdata/
+
+# Playwright çıktıları (ekran görüntüsü, iz dosyası, rapor)
+EcoFleet.UI/test-results/
+EcoFleet.UI/playwright-report/
