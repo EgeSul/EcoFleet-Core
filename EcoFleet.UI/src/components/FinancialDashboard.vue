@@ -1,24 +1,23 @@
-<!-- eslint-disable vue/no-mutating-props -- TEKNİK BORÇ: finFilter prop'u doğrudan güncelleniyor (mevcut tasarım); emit tabanlı güncellemeye taşınmalı -->
 <template>
   <section class="fin-dashboard fade-in">
     <!-- ÜST FİLTRE VE SUNUM KONTROL ÇUBUĞU -->
     <div class="toolbar-card justify-between">
       <div class="filter-group">
         <label><strong>📅 Analiz Yılı:</strong></label>
-        <select v-model="finFilter.year" class="ctrl-select">
+        <select :value="finFilter.year" class="ctrl-select" @change="setFilter('year', $event.target.value)">
           <option value="ALL">Tüm Yıllar</option>
           <option value="2026">2026</option>
           <option value="2025">2025</option>
         </select>
 
         <label><strong>Ay:</strong></label>
-        <select v-model="finFilter.month" class="ctrl-select">
+        <select :value="finFilter.month" class="ctrl-select" @change="setFilter('month', $event.target.value)">
           <option value="ALL">Tüm Aylar</option>
           <option v-for="m in MONTHS" :key="m.val" :value="m.val">{{ m.label }}</option>
         </select>
 
         <label><strong>🔮 Tahmin Ufku:</strong></label>
-        <select v-model="finFilter.horizonMonths" class="ctrl-select">
+        <select :value="finFilter.horizonMonths" class="ctrl-select" @change="setFilter('horizonMonths', Number($event.target.value))">
           <option :value="6">Önümüzdeki 6 Ay</option>
           <option :value="12">Önümüzdeki 1 Yıl (12 Ay)</option>
           <option :value="24">Önümüzdeki 2 Yıl (24 Ay)</option>
@@ -142,7 +141,10 @@ const props = defineProps({
   finFilter: { type: Object, required: true }
 });
 
-defineEmits(['export-xlsx']);
+const emit = defineEmits(['export-xlsx', 'update-filter']);
+
+// Filtre değişikliği üst bileşene bildirilir; prop nesnesi burada değiştirilmez
+const setFilter = (key, value) => emit('update-filter', key, value);
 
 const MONTHS = [
   { val: '01', label: 'Ocak' }, { val: '02', label: 'Şubat' }, { val: '03', label: 'Mart' },

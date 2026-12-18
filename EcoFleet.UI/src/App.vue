@@ -100,6 +100,7 @@
             :themeMode="themeMode"
             :finFilter="finFilter"
             @export-xlsx="exportFinancialReportXLSX"
+            @update-filter="updateFinFilter"
           />
 
           <!-- PETROL OFİSİ UYUMLU YAKIT MODÜLÜ -->
@@ -186,6 +187,7 @@ import {
   API_BASE,
   FAULT_CATEGORIES,
   MODULES,
+  describeApiError,
   normalizePlateStr,
   parseTRNum,
   toIsoDateStr,
@@ -228,6 +230,11 @@ const moduleRecords = reactive({
 });
 
 const finFilter = reactive({ year: 'ALL', month: 'ALL', horizonMonths: 12 });
+// Alt bileşen filtreyi emit ile ister; sahipliği App'te kalır (prop doğrudan değiştirilmez)
+const FIN_FILTER_KEYS = ['year', 'month', 'horizonMonths'];
+const updateFinFilter = (key, value) => {
+  if (FIN_FILTER_KEYS.includes(key)) finFilter[key] = value;
+};
 
 // MODAL STATE
 const modals = reactive({
@@ -302,7 +309,7 @@ const apiFetch = async (path, options = {}) => {
       logout();
       notify('🔒 Oturum süresi doldu, lütfen tekrar giriş yapın.', 'error');
     }
-    throw new Error(data.detail || data.message || 'Sunucu işlemi reddetti!');
+    throw new Error(describeApiError(response.status, data.detail ?? data.message, response.headers.get('Retry-After')));
   }
   return data;
 };

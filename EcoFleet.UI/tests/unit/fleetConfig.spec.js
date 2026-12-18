@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  describeApiError,
   formatNumber,
   isDateField,
   normalizeKey,
@@ -46,10 +47,44 @@ describe('Türkçe sayı ayrıştırma', () => {
     expect(parseTRNum(Number.NaN)).toBe(0)
   })
 
-  // Bilinen kusur: "1.000" Türkçe kullanıcı tarafından bin olarak yazılır, ancak nokta ondalık sayılır.
-  // Düzeltildiğinde bu test geçer ve it.fails uyarısı, beklentinin güncellenmesi gerektiğini bildirir.
-  it.fails('nokta binlik ayracı olarak da tanınmalıdır (bilinen kusur)', () => {
+  it('yalnızca nokta içeren üç haneli gruplar binlik ayracıdır', () => {
     expect(parseTRNum('1.000')).toBe(1000)
+    expect(parseTRNum('1.000.000')).toBe(1000000)
+  })
+
+  it('nokta ondalık ayracı olabilir (üç haneli grup değilse)', () => {
+    expect(parseTRNum('1.5')).toBe(1.5)
+    expect(parseTRNum('12.34')).toBe(12.34)
+  })
+})
+
+describe('API hata mesajı', () => {
+  it('429 ve Retry-After varsa beklenecek süreyi saniye olarak ekler', () => {
+    expect(describeApiError(429, 'Çok fazla deneme yapıldı.', '30'))
+      .toBe('Çok fazla deneme yapıldı. Yaklaşık 30 saniye sonra tekrar deneyebilirsiniz.')
+  })
+
+  it('60 saniyeden uzun beklemeyi dakikaya yuvarlar', () => {
+    expect(describeApiError(429, 'Çok fazla deneme yapıldı.', '901'))
+      .toBe('Çok fazla deneme yapıldı. Yaklaşık 16 dakika sonra tekrar deneyebilirsiniz.')
+  })
+
+  it('429 başlıksız veya geçersiz Retry-After ile yalnızca sunucu mesajını gösterir', () => {
+    expect(describeApiError(429, 'Çok fazla deneme yapıldı.', undefined)).toBe('Çok fazla deneme yapıldı.')
+    expect(describeApiError(429, 'Çok fazla deneme yapıldı.', 'abc')).toBe('Çok fazla deneme yapıldı.')
+  })
+
+  it('429 dışındaki durumlarda Retry-After yok sayılır', () => {
+    expect(describeApiError(409, 'Kayıt çakışıyor.', '30')).toBe('Kayıt çakışıyor.')
+  })
+
+  it('422 doğrulama listesindeki mesajları birleştirir', () => {
+    expect(describeApiError(422, [{ msg: 'Plaka zorunlu.' }, { msg: 'Yıl geçersiz.' }]))
+      .toBe('Plaka zorunlu. Yıl geçersiz.')
+  })
+
+  it('detay yoksa genel mesaj döner', () => {
+    expect(describeApiError(500, undefined)).toBe('Sunucu işlemi reddetti!')
   })
 })
 
