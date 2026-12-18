@@ -557,6 +557,9 @@ html, body, #app {
 .brand-logo { width: 50px; height: 50px; border-radius: 12px; background: var(--brand-main); color: white; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; }
 .login-brand h1 { font-size: 1.3rem; color: var(--text-main); }
 .login-brand h1 span { color: var(--brand-accent); }
+.login-intro { font-size: .92rem; line-height: 1.55; color: var(--text-muted); margin: 0 0 16px; }
+.login-footer { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border-col); font-size: .8rem; color: var(--text-muted); text-align: center; }
+.login-footer a { color: var(--brand-accent); }
 .login-brand p { font-size: 0.78rem; color: var(--text-muted); }
 
 .auth-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }

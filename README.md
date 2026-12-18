@@ -1,15 +1,35 @@
-# EcoFleet-Core — Kurumsal Filo ERP
+# EcoFleet-Core — Kurumsal Filo Yönetim Sistemi
+
+Araç envanteri, arıza ve bakım, yakıt, sigorta ve muayene takibi, kilometre kaydı ile ihale ve doğrudan temin kayıtlarını tek bir web uygulamasında toplayan, kurum (kiracı) bazlı bir filo yönetim sistemi.
+
+**Kimler için?** Çok araçlı kurumlar ve filo yöneticileri: her aracın kaydını tutmak, süresi yaklaşan sigorta, muayene ve vizeleri görmek, yakıt ve bakım maliyetini izlemek isteyenler.
 
 ![License](https://img.shields.io/badge/License-MIT-yellow.svg)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?logo=fastapi&logoColor=white)
 ![Vue.js](https://img.shields.io/badge/Vue.js-3.x-4FC08D?logo=vuedotjs&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%2B-336791?logo=postgresql&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-336791?logo=postgresql&logoColor=white)
 
-**EcoFleet-Core**, MUSKİ ölçeğindeki araç envanterini, operasyonel modülleri, saha kayıtlarını, yasal süre takibini ve finansal analizleri tek bir web ERP sisteminde toplar.
+## Hızlı başlangıç (Windows)
 
-> Bu sürüm geliştirme ve demo verisi otomatik eklemez. Veritabanı temiz kurulur ve ilk kullanıcı kayıt akışıyla oluşturulur.
+1. Docker Desktop ve Python 3.14 kurulu olsun.
+2. Proje klasöründeki **`baslat.bat`** dosyasına çift tıklayın. Veritabanı, API ve arayüz otomatik açılır, deneme projesi yüklenir.
+3. Tarayıcı `http://127.0.0.1:5173` adresinde açılır. Deneme projesine şu bilgilerle girin:
+   - Kullanıcı adı: `deneme_admin`
+   - Kurum kodu: `deneme`
+   - Parola: `.devdata\dev.env` dosyasındaki `DENEME_PASSWORD` satırı
+4. Durdurmak için **`durdur.bat`** dosyasını çalıştırın.
+
+Deneme projesi 50 araç ve tüm modüllerde (arıza, yakıt, muayene, kaza, bakım, lastik, sigorta, tahsis, kullanım, ihale) örnek kayıtlar içerir.
+
+> Üretim kurulumunda demo verisi eklenmez. Veritabanı temiz kurulur ve ilk yönetici hesabı kurulum adımlarıyla oluşturulur. Demo verisi yalnızca yerel geliştirmede `baslat.bat` ile yüklenir.
+
+## Geliştirici ve iletişim
+
+**Ege Sül** — [egesul1881@gmail.com](mailto:egesul1881@gmail.com)
+
+Hata bildirimi, öneri ve kullanım soruları için e-posta ile iletişime geçebilirsiniz.
 
 ## Özellikler
 
