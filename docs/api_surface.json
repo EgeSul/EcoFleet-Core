@@ -1,0 +1,131 @@
+{
+  "/api/admin/backup-database": [
+    "POST"
+  ],
+  "/api/auth/change-password": [
+    "POST"
+  ],
+  "/api/auth/invitations/accept": [
+    "POST"
+  ],
+  "/api/auth/login": [
+    "POST"
+  ],
+  "/api/auth/logout": [
+    "POST"
+  ],
+  "/api/auth/logout-all": [
+    "POST"
+  ],
+  "/api/auth/password-reset/confirm": [
+    "POST"
+  ],
+  "/api/auth/password-reset/request": [
+    "POST"
+  ],
+  "/api/auth/refresh": [
+    "POST"
+  ],
+  "/api/auth/register": [
+    "POST"
+  ],
+  "/api/auth/sessions": [
+    "GET"
+  ],
+  "/api/auth/sessions/{session_id}": [
+    "DELETE"
+  ],
+  "/api/daily-km": [
+    "GET"
+  ],
+  "/api/logs/audit": [
+    "GET"
+  ],
+  "/api/modules": [
+    "GET"
+  ],
+  "/api/modules/bulk-import": [
+    "POST"
+  ],
+  "/api/modules/create": [
+    "POST"
+  ],
+  "/api/modules/{record_id}": [
+    "DELETE"
+  ],
+  "/api/notifications": [
+    "GET"
+  ],
+  "/api/notifications/mark-all-read": [
+    "POST"
+  ],
+  "/api/notifications/{notif_id}/toggle-read": [
+    "POST"
+  ],
+  "/api/platform/tenants": [
+    "GET"
+  ],
+  "/api/platform/tenants/{tenant_id}/archive": [
+    "POST"
+  ],
+  "/api/platform/tenants/{tenant_id}/purge": [
+    "POST"
+  ],
+  "/api/platform/tenants/{tenant_id}/reactivate": [
+    "POST"
+  ],
+  "/api/platform/tenants/{tenant_id}/suspend": [
+    "POST"
+  ],
+  "/api/tenant/backup": [
+    "GET"
+  ],
+  "/api/tenant/restore": [
+    "POST"
+  ],
+  "/api/tenants/current": [
+    "GET"
+  ],
+  "/api/tenants/onboard": [
+    "POST"
+  ],
+  "/api/tenants/resolve/{slug}": [
+    "GET"
+  ],
+  "/api/users": [
+    "GET"
+  ],
+  "/api/users/create-direct": [
+    "POST"
+  ],
+  "/api/users/invitations": [
+    "POST"
+  ],
+  "/api/users/{user_id}/approve-or-role": [
+    "POST"
+  ],
+  "/api/users/{user_id}/status": [
+    "POST"
+  ],
+  "/api/vehicles": [
+    "GET"
+  ],
+  "/api/vehicles/bulk-upsert": [
+    "POST"
+  ],
+  "/api/vehicles/save": [
+    "POST"
+  ],
+  "/api/vehicles/{vehicle_id}": [
+    "DELETE"
+  ],
+  "/health": [
+    "GET"
+  ],
+  "/metrics": [
+    "GET"
+  ],
+  "/ready": [
+    "GET"
+  ]
+}

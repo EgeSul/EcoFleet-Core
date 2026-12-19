@@ -100,6 +100,7 @@
             :themeMode="themeMode"
             :finFilter="finFilter"
             @export-xlsx="exportFinancialReportXLSX"
+            @update-filter="updateFinFilter"
           />
 
           <!-- PETROL OFİSİ UYUMLU YAKIT MODÜLÜ -->
@@ -186,6 +187,7 @@ import {
   API_BASE,
   FAULT_CATEGORIES,
   MODULES,
+  describeApiError,
   normalizePlateStr,
   parseTRNum,
   toIsoDateStr,
@@ -228,6 +230,11 @@ const moduleRecords = reactive({
 });
 
 const finFilter = reactive({ year: 'ALL', month: 'ALL', horizonMonths: 12 });
+// Alt bileşen filtreyi emit ile ister; sahipliği App'te kalır (prop doğrudan değiştirilmez)
+const FIN_FILTER_KEYS = ['year', 'month', 'horizonMonths'];
+const updateFinFilter = (key, value) => {
+  if (FIN_FILTER_KEYS.includes(key)) finFilter[key] = value;
+};
 
 // MODAL STATE
 const modals = reactive({
@@ -302,7 +309,7 @@ const apiFetch = async (path, options = {}) => {
       logout();
       notify('🔒 Oturum süresi doldu, lütfen tekrar giriş yapın.', 'error');
     }
-    throw new Error(data.detail || data.message || 'Sunucu işlemi reddetti!');
+    throw new Error(describeApiError(response.status, data.detail ?? data.message, response.headers.get('Retry-After')));
   }
   return data;
 };
@@ -516,7 +523,9 @@ onMounted(() => {
         isAuthenticated.value = true;
         loadAllBackendData();
       }
-    } catch {}
+    } catch {
+      // Bir kaynak yüklenemezse diğerleri yüklenmeye devam eder
+    }
   }
 });
 </script>
@@ -555,6 +564,9 @@ html, body, #app {
 .brand-logo { width: 50px; height: 50px; border-radius: 12px; background: var(--brand-main); color: white; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; }
 .login-brand h1 { font-size: 1.3rem; color: var(--text-main); }
 .login-brand h1 span { color: var(--brand-accent); }
+.login-intro { font-size: .92rem; line-height: 1.55; color: var(--text-muted); margin: 0 0 16px; }
+.login-footer { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border-col); font-size: .8rem; color: var(--text-muted); text-align: center; }
+.login-footer a { color: var(--brand-accent); }
 .login-brand p { font-size: 0.78rem; color: var(--text-muted); }
 
 .auth-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }

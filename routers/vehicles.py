@@ -212,7 +212,7 @@ def bulk_upsert_vehicles(data: BulkVehiclesRequest, current_user: dict = Depends
         try:
             normalize_vehicle_numbers(probe)
         except HTTPException as exc:
-            raise HTTPException(status_code=400, detail=f"{index}. satır: {exc.detail}")
+            raise HTTPException(status_code=400, detail=f"{index}. satır: {exc.detail}") from exc
 
     for row in data.rows:
         raw_plate = row.get("plate", "")

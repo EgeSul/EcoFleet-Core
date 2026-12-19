@@ -25,6 +25,9 @@ Bu belge, EcoFleet-Core'un tek kurumluk bir ERP prototipinden çok kiracılı (m
 | 9 | `feature/faz-09-yedekleme` | Yedekleme stratejileri | 8 |
 | 10 | `feature/faz-10-production-altyapi` | Production altyapı bileşenleri | 1, 9 |
 | 11 | `feature/faz-11-test-kapsami` | Test kapsamı ve kalite kapıları | Tüm fazlarla paralel, son fazda kapanır |
+| 12 | `feature/faz-12-uretim-postgres` | PostgreSQL tek motor, demo çıkışı | 8, 9 |
+| 13 | `feature/faz-13-deneme-filo` | Limitsiz kullanım, deneme filo verisi, tek tıkla başlatma | 12 |
+| — | `feature/proje-eksikleri` | Kapanış durumu: aşağıdaki "Proje Eksikleri" bölümüne bakın | 13 |
 
 ---
 
@@ -190,9 +193,33 @@ Bu belge, EcoFleet-Core'un tek kurumluk bir ERP prototipinden çok kiracılı (m
 
 ---
 
+## Proje Eksikleri: Kapanış Durumu (2026-12-18)
+
+Bu tablo `feature/proje-eksikleri` dalındaki durumu özetler. "Açık" olanlar mimari tasarım onayı bekler (CLAUDE.md kuralı).
+
+| Kalem | Durum | Not |
+|---|---|---|
+| Topluluk dosyaları | Tamam | SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, issue ve PR şablonları |
+| Lisans | Tamam | Tescilli (tüm haklar saklı). Telif sahipliği (kurum işi mi?) ve hukuki inceleme önerilir |
+| parseTRNum "1.000" kusuru | Tamam | Üç haneli nokta grubu binlik sayılır; "1.5" ondalık kalır |
+| FinancialDashboard prop değiştirme | Tamam | Filtre `update-filter` olayıyla gider; e2e testi var |
+| 429 yanıtı ve Retry-After | Tamam | Giriş ve parola sıfırlama limitleri; hesap kilidinde başlık yok |
+| 409 çakışma mesajı | Mevcut | Sunucu Türkçe mesaj döner ve arayüz gösterir |
+| Playwright e2e | Tamam (yerelde) | 3/3 geçti; GitHub CI'da henüz çalıştırılmadı |
+| Docker imajları | Kısmen | `ecofleet-api` ve `ecofleet-ui` derlendi; compose yığını (TLS, salt okunur kök) uçtan uca denenmedi |
+| GitHub CI | Açık | Yerel eşdeğer kontroller geçti; ilk gerçek çalıştırma push sonrası |
+| Yol haritası Faz 12–13 | Tamam | Bu tablo ve faz özeti tablosu |
+| Gelişmiş raporlama | Açık | Tasarım onayı bekliyor (öneri A: sunucu tarafı toplulaştırma uçları) |
+| km ve tarih alanları metin | Açık | Faz 8'de ertelenen tip migrasyonu; raporlamanın önkoşulu |
+| Sayfalama arayüzü | Açık | API hazır (`limit`, `offset`, `X-Total-Count`); varsayılan tüm kayıtları döner |
+| TOTP | Açık | Tasarım gerekir |
+| Parola sıfırlama arayüzü | Açık | API hazır; ekran eklenecek |
+| SMTP | Açık | Gönderim için kurum SMTP bilgisi gerekir |
+| Redis | Açık | Yatay ölçekleme için tasarım gerekir (hız sınırı ve kilitler şu an süreç içi) |
+
 ## Açık Kararlar (Onay Bekleyenler)
 
-1. Üretim veritabanı: PostgreSQL'e geçiş Faz 8'de mi, yoksa Faz 2'den önce mi yapılsın?
-2. Rate limit ve oturum deposu: başlangıçta bellek içi mi, en baştan Redis mi?
+1. Üretim veritabanı: PostgreSQL 17 kararı verildi ve Faz 12'de uygulandı.
+2. Rate limit ve oturum deposu: şu an bellek içi. Redis kararı açık (yukarıdaki tabloya bakın).
 3. Kiracı izolasyonu: uygulama katmanı (repository) mi, yoksa PostgreSQL RLS mi? (Öneri: önce uygulama katmanı, RLS'i Faz 8 sonrası değerlendirme.)
 4. Yakıt verisi: `FuelRecord` tablosu mu, `ModuleRecord` mu tek kaynak?

@@ -1,21 +1,64 @@
-MIT License
+EcoFleet-Core Tescilli Yazılım Lisansı
 
-Copyright (c) 2026 Ege Sül
+Telif Hakkı (c) 2026 Ege Sül. Tüm hakları saklıdır.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Tanımlar
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+"Yazılım": Bu depodaki kaynak kodu, belgeler, veri dosyaları, betikler ve yapılandırma dosyalarının tamamı.
+"Lisans veren": Telif hakkı sahibi Ege Sül.
+"Siz": Bu yazılımı kullanmak, kopyalamak, değiştirmek veya dağıtmak için lisans verenden yazılı izin almış gerçek veya tüzel kişi.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. Kabul
+
+Yazılıma erişmek, onu indirmek, kopyalamak veya kullanmak bu lisansın koşullarını kabul ettiğiniz anlamına gelir. Kabul etmiyorsanız yazılımı kullanmayın.
+
+3. Serbest bırakılan eylemler
+
+Herkes, aşağıdaki eylemleri yalnızca bu lisansın koşulları çerçevesinde yapabilir:
+
+a) Yazılımı GitHub üzerinde veya başka bir yerde görüntüleyip okumak;
+b) Hata bildirimi (issue) açmak ve güvenlik açıklarını SECURITY.md dosyasındaki yolla bildirmek;
+c) Lisans verenin yazılı olarak kabul ettiği koşullarda katkı göndermek (bkz. Bölüm 6).
+
+4. Yazılı izin gerektiren eylemler
+
+Lisans verenin önceden yazılı izni olmadan aşağıdakilerden hiçbirini yapamazsınız:
+
+a) Yazılımı kullanmak, çalıştırmak veya kurmak (deneme amaçlı yerel çalıştırma dahil, ticari veya kurumsal bir ortamda);
+b) Yazılımı, kaynak kodunun tamamını veya bir bölümünü kopyalamak, değiştirmek, birleştirmek, uyarlamak veya türetilmiş eser oluşturmak;
+c) Yazılımı dağıtmak, yeniden lisanslamak, alt lisanslamak, satmak, kiralamak, ödünç vermek veya başkasına devretmek;
+d) Yazılımı hizmet olarak (SaaS, barındırılan hizmet, yönetilen kurulum) sunmak;
+e) Yazılımın derlenmiş veya dönüştürülmüş biçimlerini üretip dağıtmak;
+f) Koruma veya lisans denetim mekanizmalarını aşmak ya da tersine mühendislik yapmak (uygulanabilir yasaların zorunlu tanıdığı istisnalar saklıdır).
+
+5. Ticari kullanım
+
+Ticari amaçla kullanım, kurulum, barındırma, özelleştirme veya destek hizmeti için ayrı bir yazılı sözleşme gerekir. Bu lisans, herhangi bir kurum veya kişiye ticari kullanım hakkı vermez.
+
+6. Katkılar
+
+Yazılıma katkı yalnızca lisans verenin önceden yazılı onayıyla kabul edilir. Bir katkı gönderen kişi, katkısını lisans verene, yazılımla birlikte kullanılmak, değiştirilmek ve lisanslanmak üzere ücretsiz, süresiz ve geri alınamaz biçimde verdiğini kabul eder.
+
+7. Önceki sürümler
+
+Bu lisansın yürürlüğe girmesinden önce bu depoda MIT Lisansı ile yayımlanmış sürümler, o tarihte geçerli MIT Lisansı koşullarıyla kullanılmaya devam edebilir. Bu lisans, o sürümlere verilmiş lisansları geri almaz. Bu lisans, MIT Lisansı altında yayımlanmış kopyaların sahiplerine ek bir yükümlülük getirmez.
+
+8. Mülkiyet
+
+Yazılımın bütün fikri ve sınai mülkiyet hakları lisans verene aittir. Bu lisans bir mülkiyet devri değildir.
+
+9. Garanti reddi
+
+Yazılım "olduğu gibi" sağlanır. Ticari elverişlilik, belirli bir amaca uygunluk, ihlal etmeme ve veri bütünlüğü dahil olmak üzere açık veya zımni hiçbir garanti verilmez.
+
+10. Sorumluluk sınırı
+
+Uygulanabilir yasaların izin verdiği en geniş ölçüde, lisans veren yazılımın kullanımından ya da kullanılamamasından doğan hiçbir doğrudan, dolaylı, arızi, özel veya sonuç olarak ortaya çıkan zarardan sorumlu değildir.
+
+11. Fesih
+
+Bu lisansın koşullarından herhangi birini ihlal etmeniz halinde, bu lisans kendiliğinden sona erer. Sona erme, lisans verenin diğer haklarını ve yollarını etkilemez.
+
+12. Uygulanacak hukuk
+
+Bu lisans Türkiye Cumhuriyeti hukukuna tabidir. Uyuşmazlıklarda Türkiye Cumhuriyeti mahkemeleri yetkilidir.

@@ -1,3 +1,4 @@
+from core.clock import utcnow
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Dict
@@ -235,7 +236,7 @@ def change_user_status(
             raise HTTPException(status_code=400, detail="Kurumda en az bir aktif Admin kalmalıdır!")
         target.is_active = False
         if data.action == "deactivate":
-            target.deactivated_at = datetime.utcnow()
+            target.deactivated_at = utcnow()
         new_status = "pasif" if data.action == "deactivate" else "askıda"
         revoke_user_sessions(db, tenant_id, target.id)
     else:
@@ -271,7 +272,7 @@ def create_invitation(
     enforce_user_seat(db, tenant_id)
 
     token = secrets.token_urlsafe(32)
-    now = datetime.utcnow()
+    now = utcnow()
     expires = now + timedelta(hours=72)
     db.add(models.UserInvitation(
         tenant_id=tenant_id,

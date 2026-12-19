@@ -43,7 +43,7 @@ class User(Base):
         # Telefon tekilliği yalnızca dolu telefonlar için; boş telefonlar çakışmaz
         Index(
             "uq_user_tenant_phone", "tenant_id", "phone", unique=True,
-            sqlite_where=text("phone <> ''"), postgresql_where=text("phone <> ''"),
+            postgresql_where=text("phone <> ''"),
         ),
         CheckConstraint(_in_clause("role", USER_ROLES), name="ck_user_role"),
         CheckConstraint(_in_clause("approval_status", APPROVAL_STATUSES), name="ck_user_approval_status"),

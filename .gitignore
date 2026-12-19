@@ -27,3 +27,15 @@ backups/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Üretilen kapsam ve önbellek dosyaları
+coverage.json
+.coverage
+.pytest_cache/
+
+# Yerel geliştirme: sırlar, yedekler ve veri (git'e girmez)
+.devdata/
+
+# Playwright çıktıları (ekran görüntüsü, iz dosyası, rapor)
+EcoFleet.UI/test-results/
+EcoFleet.UI/playwright-report/

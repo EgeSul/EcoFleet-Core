@@ -41,7 +41,7 @@ class HttpMetrics:
                 "# HELP ecofleet_http_request_duration_seconds İstek süresi",
                 "# TYPE ecofleet_http_request_duration_seconds histogram",
             ]
-            for bound, value in zip(BUCKETS, self._buckets):
+            for bound, value in zip(BUCKETS, self._buckets, strict=True):
                 lines.append(f'ecofleet_http_request_duration_seconds_bucket{{le="{bound}"}} {value}')
             lines.append(f'ecofleet_http_request_duration_seconds_bucket{{le="+Inf"}} {self._count}')
             lines.append(f"ecofleet_http_request_duration_seconds_sum {self._sum:.6f}")

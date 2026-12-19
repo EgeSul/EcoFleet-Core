@@ -1,0 +1,26 @@
+[tool.ruff]
+line-length = 140
+target-version = "py314"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W6", "B"]
+# FastAPI Depends varsayılanları ve SQLAlchemy == True filtreleri bilinçli kalıplardır
+ignore = ["B008", "E712", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+# sys.path ayarı yapan betikler ve testler import sırasına bağlıdır
+# tests/support.py, test modüllerine bilinçli olarak yeniden dışa aktarım yapar (import * ve kullanılmayan adlar)
+"tests/*" = ["F401", "F403", "F405", "E402"]
+"scripts/*" = ["E402"]
+"main.py" = ["E402"]
+"alembic/env.py" = ["E402"]
+"EcoFleet.API/database.py" = ["F401"]
+
+[tool.coverage.run]
+source = ["core", "routers", "services", "EcoFleet.API"]
+branch = false
+
+[tool.coverage.report]
+show_missing = true
+

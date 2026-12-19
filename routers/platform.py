@@ -1,6 +1,7 @@
+from core.clock import utcnow
 import os
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -36,7 +37,7 @@ def _tenant_or_404(db: Session, tenant_id: int):
 
 def _platform_audit(db: Session, action: str, tenant_id: int, details: str) -> None:
     db.add(models.PlatformAuditLog(
-        timestamp=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+        timestamp=utcnow().strftime("%Y-%m-%d %H:%M:%S"),
         action=action,
         target_tenant_id=tenant_id,
         details=details,
@@ -57,7 +58,7 @@ def _export_tenant_archive(db: Session, tenant) -> str:
     payload = {
         "format": "ecofleet-tenant-archive",
         "schema_version": 1,
-        "exported_at": datetime.utcnow().isoformat(),
+        "exported_at": utcnow().isoformat(),
         "tenant": {
             "id": tenant.id,
             "name": tenant.name,
@@ -69,7 +70,7 @@ def _export_tenant_archive(db: Session, tenant) -> str:
     }
     directory = os.path.join(app_config.BACKUP_DIR, "archives")
     os.makedirs(directory, exist_ok=True)
-    stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    stamp = utcnow().strftime("%Y%m%d_%H%M%S")
     path = os.path.join(directory, f"tenant_{tenant.id}_{tenant.slug}_{stamp}.json.enc")
     write_encrypted_json(Path(path), payload)  # şifreli: kişisel veri düz metin saklanmaz
     return path
@@ -82,7 +83,7 @@ def _purge_tenant_rows(db: Session, tenant_id: int) -> dict:
         if table.name == "tenants" or "tenant_id" not in table.c.keys():
             continue
         result = db.execute(table.delete().where(table.c.tenant_id == tenant_id))
-        counts[table.name] = result.rowcount
+        counts[table.name] = int(getattr(result, "rowcount", 0))
     tenants = models.Tenant.__table__
     db.execute(tenants.delete().where(tenants.c.id == tenant_id))
     return counts
@@ -139,7 +140,7 @@ def archive_tenant(tenant_id: int, x_platform_key: Optional[str] = Header(None, 
     if tenant.archived_at:
         raise HTTPException(status_code=400, detail="Kurum zaten arşivlenmiş.")
     tenant.is_active = False
-    tenant.archived_at = datetime.utcnow()
+    tenant.archived_at = utcnow()
     db.commit()
     _platform_audit(db, "KURUM_ARSIVLENDI", tenant.id, f"{tenant.slug} arşivlendi.")
     return {"message": "Kurum arşivlendi. Kalıcı silme için bekleme süresi başlamıştır.", "status": _status(tenant)}
@@ -156,7 +157,7 @@ def purge_tenant(
     tenant = _tenant_or_404(db, tenant_id)
     if not tenant.archived_at:
         raise HTTPException(status_code=400, detail="Kalıcı silme için önce kurum arşivlenmelidir.")
-    now = datetime.utcnow()
+    now = utcnow()
     eligible_at = tenant.archived_at + timedelta(days=app_config.PURGE_RETENTION_DAYS)
     if now < eligible_at:
         remaining = (eligible_at - now).days + 1

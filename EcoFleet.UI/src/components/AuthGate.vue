@@ -9,6 +9,12 @@
         </div>
       </div>
 
+      <p class="login-intro">
+        EcoFleet, kurumunuzun araçlarını tek ekrandan izlemenizi sağlar: araç kartları, arıza ve bakım kayıtları,
+        yakıt tüketimi, sigorta ve muayene süreleri ile ihale kayıtları. Hesabınız yoksa kurum yöneticinizden
+        davet isteyin ya da yeni hesap başvurusu yapın.
+      </p>
+
       <div class="auth-mode-tabs">
         <button :class="{ active: authTab === 'login' }" @click="authTab = 'login'; loginError = ''; regSuccess = ''">
           <i class="fas fa-sign-in-alt"></i> Kurumsal Giriş
@@ -49,7 +55,6 @@
         <div v-if="otpRequired" class="form-group mt-2">
           <label><i class="fas fa-envelope-open-text"></i> E-posta Doğrulama Kodu</label>
           <input type="text" inputmode="numeric" v-model="loginForm.otp" placeholder="6 haneli kod" @keyup.enter="handleLogin" />
-          <small v-if="demoOtp" class="text-muted">Sunum demo kodu: {{ demoOtp }}</small>
         </div>
 
         <p v-if="loginError" class="login-error"><i class="fas fa-exclamation-triangle"></i> {{ loginError }}</p>
@@ -106,6 +111,11 @@
           <i class="fas fa-paper-plane"></i> Kayıt Başvurusunu Yetkili Onayına Gönder
         </button>
       </div>
+
+      <footer class="login-footer">
+        <span>Geliştirici: <strong>Ege Sül</strong></span> ·
+        <a href="mailto:egesul1881@gmail.com">egesul1881@gmail.com</a>
+      </footer>
     </div>
   </div>
 </template>
@@ -124,7 +134,6 @@ const authLoading = ref(false);
 const loginError = ref('');
 const regSuccess = ref('');
 const otpRequired = ref(false);
-const demoOtp = ref('');
 
 const loginForm = reactive({ identifier: '', password: '', otp: '', tenant_slug: '' });
 const regForm = reactive({ tenant_slug: '', full_name: '', username: '', email: '', phone: '', unit: '', title: '', password: '', photo: '' });
@@ -143,7 +152,6 @@ const handleLogin = async () => {
     });
     if (res.otp_required) {
       otpRequired.value = true;
-      demoOtp.value = res.demo_code || '';
       loginError.value = res.message;
       return;
     }

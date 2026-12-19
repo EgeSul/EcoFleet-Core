@@ -20,10 +20,15 @@ def _backup_key() -> bytes:
     try:
         key = base64.b64decode(raw, validate=True)
     except (binascii.Error, ValueError):
-        raise RuntimeError("ECOFLEET_BACKUP_KEY geçerli base64 değil.")
+        raise RuntimeError("ECOFLEET_BACKUP_KEY geçerli base64 değil.") from None
     if len(key) != 32:
         raise RuntimeError("ECOFLEET_BACKUP_KEY 32 bayt (256 bit) olmalıdır.")
     return key
+
+
+def require_backup_key() -> None:
+    """Anahtar geçerli değilse hata verir; yedek üretilmeden önce çağrılır (düz metin yedek yazılmaz)."""
+    _backup_key()
 
 
 def encrypt_bytes(data: bytes) -> bytes:
@@ -39,7 +44,7 @@ def decrypt_bytes(blob: bytes) -> bytes:
     try:
         return AESGCM(_backup_key()).decrypt(nonce, blob[header:], FORMAT_MAGIC)
     except InvalidTag:
-        raise ValueError("Yedek bütünlük denetimini geçemedi (dosya değiştirilmiş veya anahtar yanlış).")
+        raise ValueError("Yedek bütünlük denetimini geçemedi (dosya değiştirilmiş veya anahtar yanlış).") from None
 
 
 def sha256_hex(data: bytes) -> str:

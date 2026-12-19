@@ -5,7 +5,7 @@ Tüm rol kararları bu dosyadan geçer. Bir uç yalnızca bir izin bağımlılı
 Hedef hesaba bağlı kurallar (ör. yetkili bir admin hesabına dokunamaz, son aktif admin)
 izin değil, router içindeki policy kontrolleridir.
 """
-from typing import Dict, FrozenSet, Iterable, List
+from typing import Callable, Dict, FrozenSet, Iterable, List
 
 from fastapi import Depends, HTTPException
 
@@ -74,16 +74,16 @@ def ensure_permission(current_user: dict, permission: str) -> None:
         raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok!")
 
 
-def require_permission(permission: str):
+def require_permission(permission: str) -> Callable[..., dict]:
     def dependency(current_user: dict = Depends(get_current_user)) -> dict:
         ensure_permission(current_user, permission)
         return current_user
 
-    dependency.required_permissions = frozenset({permission})
+    vars(dependency)["required_permissions"] = frozenset({permission})
     return dependency
 
 
-def require_any_permission(permissions: Iterable[str]):
+def require_any_permission(permissions: Iterable[str]) -> Callable[..., dict]:
     required = frozenset(permissions)
 
     def dependency(current_user: dict = Depends(get_current_user)) -> dict:
@@ -91,7 +91,7 @@ def require_any_permission(permissions: Iterable[str]):
             raise HTTPException(status_code=403, detail="Bu işlem için yetkiniz yok!")
         return current_user
 
-    dependency.required_permissions = required
+    vars(dependency)["required_permissions"] = required
     return dependency
 
 

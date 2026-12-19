@@ -114,9 +114,35 @@ export const parseTRNum = (val) => {
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
   let s = String(val ?? '').trim().replace(/[₺\s]/g, '');
   if (!s) return 0;
-  s = (s.includes('.') && s.includes(',')) ? s.replace(/\./g, '').replace(',', '.') : s.replace(',', '.');
+  if (s.includes('.') && s.includes(',')) {
+    // "1.234,50": nokta binlik, virgül ondalık
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else if (s.includes(',')) {
+    // "1234,5": virgül ondalık
+    s = s.replace(',', '.');
+  } else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+    // "1.000" ve "1.000.000": yalnızca üç haneli nokta grupları binlik ayracıdır
+    s = s.replace(/\./g, '');
+  }
   const n = parseFloat(s);
   return Number.isFinite(n) ? n : 0;
+};
+
+// Sunucu hatasını kullanıcıya gösterilecek Türkçe metne çevirir.
+// 422 doğrulama hatalarında FastAPI detail alanını bir liste olarak döndürür.
+// 429 yanıtında Retry-After başlığı varsa ne kadar bekleneceğini ekler.
+export const describeApiError = (status, detail, retryAfter) => {
+  let message = 'Sunucu işlemi reddetti!';
+  if (Array.isArray(detail)) {
+    message = detail.map((d) => d?.msg).filter(Boolean).join(' ') || message;
+  } else if (detail) {
+    message = String(detail);
+  }
+  if (status !== 429) return message;
+  const seconds = Number.parseInt(retryAfter, 10);
+  if (!Number.isFinite(seconds) || seconds <= 0) return message;
+  const wait = seconds < 60 ? `${seconds} saniye` : `${Math.ceil(seconds / 60)} dakika`;
+  return `${message} Yaklaşık ${wait} sonra tekrar deneyebilirsiniz.`;
 };
 
 export const toIsoDateStr = (raw) => {

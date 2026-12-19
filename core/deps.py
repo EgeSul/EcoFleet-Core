@@ -1,3 +1,4 @@
+from core.clock import utcnow
 import secrets
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
@@ -33,7 +34,7 @@ def _enforce_session_limit(db: Session, user: models.User, now: datetime) -> Non
 
 def create_user_session(db: Session, user: models.User, request: Request):
     raw_refresh = secrets.token_urlsafe(48)
-    now = datetime.utcnow()
+    now = utcnow()
     _enforce_session_limit(db, user, now)
     session = models.UserSession(
         tenant_id=user.tenant_id,
@@ -78,12 +79,12 @@ def get_current_user(
         models.UserSession.user_id == payload["uid"],
         models.UserSession.tenant_id == payload["tid"],
         models.UserSession.revoked_at.is_(None),
-        models.UserSession.expires_at > datetime.utcnow(),
-        models.UserSession.absolute_expires_at > datetime.utcnow(),
+        models.UserSession.expires_at > utcnow(),
+        models.UserSession.absolute_expires_at > utcnow(),
     ).first()
     if not session:
         raise HTTPException(status_code=401, detail="Oturum sonlandırılmış!")
-    touch_session(db, session, datetime.utcnow())
+    touch_session(db, session, utcnow())
 
     user = db.query(models.User).filter(
         models.User.id == payload["uid"],

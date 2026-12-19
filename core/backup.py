@@ -1,12 +1,14 @@
-"""Yedekleme: şifreli tam veritabanı yedeği, dış kopya, saklama politikası, geri yükleme provası.
+"""Yedekleme: şifreli PostgreSQL yedeği, dış kopya, saklama politikası ve geri yükleme provası.
 
-Tüm yedek dosyaları AES-GCM ile şifrelenir (core/crypto.py). Her yedeğin yanında düz metin bir
-manifest bulunur: sha256, satır sayıları ve dış kopya durumu. Manifest sır içermez.
+Tutarlılık: döküm ve satır sayıları aynı PostgreSQL anlık görüntüsünden alınır (pg_export_snapshot).
+Böylece manifestteki sayılar yedekteki verinin tam karşılığıdır.
+
+Tüm yedek dosyaları AES-GCM ile şifrelenir (core/crypto.py). Her yedeğin yanındaki manifest sır içermez.
 """
 import json
 import os
+import re
 import shutil
-import sqlite3
 import subprocess
 import tempfile
 from datetime import datetime, timedelta
@@ -17,11 +19,11 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
 from core import config as app_config
-from core.crypto import decrypt_bytes, encrypt_bytes, sha256_hex
+from core.clock import utcnow
+from core.crypto import decrypt_bytes, encrypt_bytes, require_backup_key, sha256_hex
 
 FULL_PREFIX = "ecofleet-full-"
-SQLITE_SUFFIX = ".db.enc"
-POSTGRES_SUFFIX = ".dump.enc"
+DUMP_SUFFIX = ".dump.enc"
 MANIFEST_SUFFIX = ".manifest.json"
 STATUS_FILE = "last_backup.json"
 STAMP_FORMAT = "%Y%m%d-%H%M%S-%f"
@@ -48,61 +50,74 @@ def read_encrypted_json(path: Path) -> Any:
     return json.loads(decrypt_bytes(Path(path).read_bytes()).decode("utf-8"))
 
 
-# ---------------------------------------------------------------- dökümler
-def _count_sqlite_tables(path: str) -> Dict[str, int]:
-    connection = sqlite3.connect(path)
-    try:
-        names = [row[0] for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-        return {name: connection.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in names}
-    finally:
-        connection.close()
-
-
-def _dump_sqlite(database_path: str) -> Tuple[bytes, Dict[str, int]]:
-    """Tutarlı SQLite kopyası: yedek API'si, canlı yazmalarla çakışmadan. Düz metin kopya yalnızca geçici dizinde yaşar."""
-    workdir = tempfile.mkdtemp(prefix="ecofleet-backup-")
-    target = os.path.join(workdir, "snapshot.db")
-    try:
-        source = sqlite3.connect(database_path)
-        destination = sqlite3.connect(target)
-        try:
-            source.backup(destination)
-        finally:
-            destination.close()
-            source.close()
-        counts = _count_sqlite_tables(target)
-        with open(target, "rb") as handle:
-            return handle.read(), counts
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-
-
-def _dump_postgres(url) -> bytes:
-    """pg_dump ile özel biçimde döküm. Parola komut satırında değil, ortam değişkeninde taşınır."""
+# ---------------------------------------------------------------- PostgreSQL araçları
+def _connection_args(url) -> Tuple[List[str], Dict[str, str]]:
+    """Parolayı komut satırında değil ortam değişkeninde taşır (süreç listesinde görünmez)."""
+    args = ["-h", url.host or "localhost", "-p", str(url.port or 5432)]
+    if url.username:
+        args += ["-U", url.username]
     env = dict(os.environ)
     if url.password:
         env["PGPASSWORD"] = url.password
-    command = ["pg_dump", "--format=custom", "--no-owner", "--no-privileges",
-               "-h", url.host or "localhost", "-p", str(url.port or 5432)]
-    if url.username:
-        command += ["-U", url.username]
-    command.append(url.database or "")
-    result = subprocess.run(command, env=env, capture_output=True)
+    return args, env
+
+
+def major_version_from_text(text: str) -> int:
+    """'pg_dump (PostgreSQL) 17.12 (...)' ya da 'server_version_num' çıktısından majör sürümü çıkarır."""
+    match = re.search(r"(\d+)(?:\.\d+)?", text)
+    if not match:
+        raise RuntimeError("PostgreSQL sürümü okunamadı.")
+    value = int(match.group(1))
+    return value // 10000 if value > 1000 else value  # 170002 (server_version_num) -> 17
+
+
+def _client_major(name: str) -> int:
+    try:
+        result = subprocess.run([name, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"{name} bulunamadı: PostgreSQL istemci araçlarını kurun (Docker imajında postgresql-client vardır).") from exc
+    return major_version_from_text(result.stdout)
+
+
+def _assert_same_major(client_name: str, server_version_num: int) -> None:
+    """Farklı majör sürümde dökümün geri yüklenmesi bozulur (ör. 17 istemcinin ayarları 16 sunucuda tanınmaz)."""
+    client = _client_major(client_name)
+    server = server_version_num // 10000
+    if client != server:
+        raise RuntimeError(f"{client_name} sürümü ({client}) sunucu sürümüyle ({server}) eşleşmiyor; yedek/prova yapılmadı.")
+
+
+def _run_pg_tool(command, env, name):
+    """pg_dump / pg_restore çalıştırır. Araç yoksa ya da hata verirse anlaşılır bir RuntimeError fırlatır."""
+    try:
+        result = subprocess.run(command, env=env, capture_output=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"{name} bulunamadı: PostgreSQL istemci araçlarını kurun (Docker imajında postgresql-client vardır).") from exc
     if result.returncode != 0:
-        raise RuntimeError("pg_dump başarısız: " + result.stderr.decode("utf-8", "replace")[:300])
-    return result.stdout
+        raise RuntimeError(f"{name} başarısız: " + result.stderr.decode("utf-8", "replace")[:300])
+    return result
 
 
-def count_rows(database_url: str) -> Dict[str, int]:
-    """PostgreSQL için satır sayıları (döküm sonrası yaklaşık; SQLite'ta döküm anındaki kopyadan alınır)."""
+def _dump_with_counts(database_url: str) -> Tuple[bytes, Dict[str, int]]:
+    """Tek bir anlık görüntüden hem döküm hem satır sayıları alınır."""
+    url = make_url(database_url)
+    if url.get_backend_name() != "postgresql":
+        raise RuntimeError("Yedekleme yalnızca PostgreSQL için desteklenir.")
     engine = create_engine(database_url)
     try:
         with engine.connect() as connection:
-            return {
-                name: connection.execute(text(f'SELECT COUNT(*) FROM "{name}"')).scalar()
-                for name in inspect(engine).get_table_names()
-            }
+            connection.execution_options(isolation_level="REPEATABLE READ")
+            with connection.begin():
+                _assert_same_major("pg_dump", int(connection.execute(text("SHOW server_version_num")).scalar() or 0))
+                snapshot = connection.execute(text("SELECT pg_export_snapshot()")).scalar()
+                counts: Dict[str, int] = {}
+                for table in inspect(connection).get_table_names():
+                    counts[table] = int(connection.execute(text(f'SELECT COUNT(*) FROM "{table}"')).scalar() or 0)
+                args, env = _connection_args(url)
+                command = ["pg_dump", "--format=custom", "--no-owner", "--no-privileges",
+                           f"--snapshot={snapshot}", *args, url.database or ""]
+                result = _run_pg_tool(command, env, "pg_dump")
+                return result.stdout, counts
     finally:
         engine.dispose()
 
@@ -120,21 +135,14 @@ def _write_status(directory: Path, manifest: Dict[str, Any]) -> None:
 
 def write_backup(database_url: str, backup_dir: str, offsite_dir: str = "", now: Optional[datetime] = None) -> Dict[str, Any]:
     """Şifreli tam yedek yazar, dış kopyaya kopyalar ve doğrular, saklama politikasını uygular."""
-    now = now or datetime.utcnow()
-    url = make_url(database_url)
+    require_backup_key()  # anahtar yoksa döküm bile alınmaz
+    now = now or utcnow()
     stamp = now.strftime(STAMP_FORMAT)
 
-    if url.get_backend_name() == "sqlite":
-        raw, counts = _dump_sqlite(url.database)
-        suffix = SQLITE_SUFFIX
-    else:
-        raw = _dump_postgres(url)
-        counts = count_rows(database_url)
-        suffix = POSTGRES_SUFFIX
-
+    raw, counts = _dump_with_counts(database_url)
     encrypted = encrypt_bytes(raw)
     digest = sha256_hex(encrypted)
-    name = f"{FULL_PREFIX}{stamp}{suffix}"
+    name = f"{FULL_PREFIX}{stamp}{DUMP_SUFFIX}"
     manifest_name = f"{FULL_PREFIX}{stamp}{MANIFEST_SUFFIX}"
 
     directory = Path(backup_dir)
@@ -156,7 +164,7 @@ def write_backup(database_url: str, backup_dir: str, offsite_dir: str = "", now:
     manifest = {
         "file": name,
         "created_at": now.isoformat(),
-        "engine": url.get_backend_name(),
+        "engine": "postgres",
         "sha256": digest,
         "size": len(encrypted),
         "counts": counts,
@@ -248,8 +256,16 @@ def backup_status(backup_dir: str, offsite_dir: str, now: datetime) -> Dict[str,
 
 
 # ---------------------------------------------------------------- geri yükleme provası
+def _public_table_count(connection) -> int:
+    return int(connection.execute(text("SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'")).scalar() or 0)
+
+
 def run_restore_drill(backup_dir: str, drill_url: str = "") -> Dict[str, Any]:
-    """En son yedeği geçici bir yere açar ve doğrular. Üretim veritabanına dokunmaz."""
+    """En son yedeği BOŞ bir prova veritabanına geri yükler ve satır sayılarını manifestle karşılaştırır.
+
+    Üretim veritabanına hiçbir zaman dokunmaz. Prova veritabanı boş değilse işlem reddedilir; böylece
+    yanlış bir URL'nin üretim veritabanını ezmesi engellenir.
+    """
     directory = Path(backup_dir)
     manifests = sorted(directory.glob(f"{FULL_PREFIX}*{MANIFEST_SUFFIX}"))
     if not manifests:
@@ -257,8 +273,11 @@ def run_restore_drill(backup_dir: str, drill_url: str = "") -> Dict[str, Any]:
     manifest = json.loads(manifests[-1].read_text(encoding="utf-8"))
     report: Dict[str, Any] = {"file": manifest["file"], "ok": False}
 
-    encrypted_path = directory / manifest["file"]
-    encrypted = encrypted_path.read_bytes()
+    if manifest.get("engine") != "postgres":
+        report["reason"] = "Bu yedek eski (SQLite) dönemine ait; scripts/migrate_sqlite_to_postgres.py ile taşınmalı."
+        return report
+
+    encrypted = (directory / manifest["file"]).read_bytes()
     if sha256_hex(encrypted) != manifest["sha256"]:
         report["reason"] = "Manifest özeti ile dosya uyuşmuyor."
         return report
@@ -268,51 +287,53 @@ def run_restore_drill(backup_dir: str, drill_url: str = "") -> Dict[str, Any]:
         report["reason"] = str(exc)
         return report
 
-    if manifest["engine"] == "sqlite":
-        workdir = tempfile.mkdtemp(prefix="ecofleet-drill-")
-        try:
-            restored = os.path.join(workdir, "drill.db")
-            with open(restored, "wb") as handle:
-                handle.write(raw)
-            connection = sqlite3.connect(restored)
-            try:
-                integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
-            finally:
-                connection.close()
-            if integrity != "ok":
-                report["reason"] = f"Bütünlük denetimi başarısız: {integrity}"
-                return report
-            counts = _count_sqlite_tables(restored)
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
-        if counts != manifest["counts"]:
-            report["reason"] = "Satır sayıları manifest ile uyuşmuyor."
-            return report
-        report.update({"ok": True, "tables": len(counts), "rows": sum(counts.values())})
+    if not drill_url:
+        report["reason"] = "Prova için ECOFLEET_DRILL_DATABASE_URL (boş bir PostgreSQL veritabanı) gerekir."
+        return report
+    drill = make_url(drill_url)
+    if drill.get_backend_name() != "postgresql":
+        report["reason"] = "Prova veritabanı PostgreSQL olmalı."
         return report
 
-    if not drill_url:
-        report["reason"] = "PostgreSQL provası için ECOFLEET_DRILL_DATABASE_URL (boş bir veritabanı) gerekir."
-        return report
-    workdir = tempfile.mkdtemp(prefix="ecofleet-drill-")
+    engine = create_engine(drill_url)
     try:
-        dump_path = os.path.join(workdir, "dump.bin")
-        with open(dump_path, "wb") as handle:
-            handle.write(raw)
-        url = make_url(drill_url)
-        env = dict(os.environ)
-        if url.password:
-            env["PGPASSWORD"] = url.password
-        command = ["pg_restore", "--no-owner", "--no-privileges", "-h", url.host or "localhost",
-                   "-p", str(url.port or 5432)]
-        if url.username:
-            command += ["-U", url.username]
-        command += ["-d", url.database or "", dump_path]
-        result = subprocess.run(command, env=env, capture_output=True)
-        if result.returncode != 0:
-            report["reason"] = "pg_restore başarısız: " + result.stderr.decode("utf-8", "replace")[:300]
+        with engine.connect() as connection:
+            _assert_same_major("pg_restore", int(connection.execute(text("SHOW server_version_num")).scalar() or 0))
+            if _public_table_count(connection):
+                report["reason"] = "Prova veritabanı boş değil; üretim verisinin üzerine yazmamak için reddedildi."
+                return report
+
+        workdir = tempfile.mkdtemp(prefix="ecofleet-drill-")
+        try:
+            dump_path = os.path.join(workdir, "dump.bin")
+            with open(dump_path, "wb") as handle:
+                handle.write(raw)
+            args, env = _connection_args(drill)
+            command = ["pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", *args,
+                       "-d", drill.database or "", dump_path]
+            try:
+                _run_pg_tool(command, env, "pg_restore")
+            except RuntimeError as exc:
+                report["reason"] = str(exc)
+                return report
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+        restored: Dict[str, Optional[int]] = {}
+        with engine.connect() as connection:
+            existing = set(inspect(connection).get_table_names())
+            for table in manifest["counts"]:
+                if table in existing:
+                    restored[table] = int(connection.execute(text(f'SELECT COUNT(*) FROM "{table}"')).scalar() or 0)
+                else:
+                    restored[table] = None
+        mismatched = {t: (expected, restored.get(t)) for t, expected in manifest["counts"].items()
+                      if restored.get(t) != expected}
+        if mismatched:
+            report["reason"] = f"Satır sayıları manifest ile uyuşmuyor: {mismatched}"
             return report
+        report.update({"ok": True, "engine": "postgres", "tables": len(manifest["counts"]),
+                       "rows": sum(manifest["counts"].values())})
+        return report
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-    report.update({"ok": True, "engine": "postgres"})
-    return report
+        engine.dispose()

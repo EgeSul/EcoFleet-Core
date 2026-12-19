@@ -1,0 +1,27 @@
+# Yerel geliştirme: yalnızca PostgreSQL. Uygulama (API ve arayüz) ana makinede çalışır.
+# Kullanım (proje kökünden):
+#   python scripts/dev_env.py
+#   docker compose -p ecofleet-dev --env-file .devdata/dev.env -f docker-compose.dev.yml up -d postgres
+# Ana makinedeki diğer PostgreSQL/EcoFleet yığınlarıyla çakışmasın diye ayrı proje adı ve port (5435) kullanılır.
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: ecofleet-dev-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ecofleet
+      POSTGRES_USER: ecofleet
+      POSTGRES_PASSWORD: ${DEV_POSTGRES_PASSWORD:?DEV_POSTGRES_PASSWORD .devdata/dev.env içinde tanımlanmalı}
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - ecofleet-dev-postgres:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ecofleet -d ecofleet"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  ecofleet-dev-postgres:
